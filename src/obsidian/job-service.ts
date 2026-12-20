@@ -20,6 +20,7 @@ import {
 	getHelperPaths,
 	getLauncherPaths,
 	isGuardedLocation,
+	launcherName,
 	pruneLauncherNames,
 	pruneLaunchers,
 	readAccessState,
@@ -1646,9 +1647,12 @@ function randomSuffix(): string {
 	return Math.random().toString(36).slice(2, 8).padEnd(6, "0");
 }
 
-/** How a toast names a job: `Obsidian Job (Nightly backup)`. */
+/**
+ * How a toast names a job: `Obsidian Job (Nightly backup)`. It is the name
+ * macOS lists the job under, so a slash in the name shows as a dash here too.
+ */
 function jobLabel(name: string): string {
-	return `Obsidian Job (${name})`;
+	return launcherName(name);
 }
 
 function message(error: unknown): string {

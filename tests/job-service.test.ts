@@ -582,6 +582,18 @@ describe("JobService against launchd", () => {
 		expect(service.getViews().some((view) => view.running)).toBe(false);
 	});
 
+	it("names a job in a notice the way macOS lists it", async () => {
+		// Jobs named before names dropped their folders keep the slash.
+		service = makeService([job({ name: "Work / Backup", enabled: false })]);
+		await service.initialize();
+		await settle();
+		notices.length = 0;
+
+		await service.updateJob(JOB_ID, { enabled: true });
+
+		expect(notices).toEqual(["Obsidian Job (Work - Backup) is now enabled."]);
+	});
+
 	it("does not announce a schedule for a job whose script cannot run", async () => {
 		const folder = path.join(vault, ".obsidian", "jobs");
 		await fs.writeFile(path.join(folder, "other.sh"), "#!/bin/sh\n", { mode: 0o644 });
