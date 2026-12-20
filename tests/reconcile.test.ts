@@ -217,19 +217,15 @@ describe("defaultNameFor", () => {
 		expect(defaultNameFor("backup.sh")).toBe("Backup");
 	});
 
-	it("names the folders a nested script sits in", () => {
-		expect(defaultNameFor("backup/nightly-sync.sh")).toBe("Backup / Nightly sync");
-		expect(defaultNameFor("archive/2024/purge_old_logs.sh")).toBe(
-			"Archive / 2024 / Purge old logs"
-		);
-	});
-
-	it("only strips .sh from the script itself", () => {
-		expect(defaultNameFor("tools.sh/run.sh")).toBe("Tools.sh / Run");
-	});
-
-	it("skips a segment nothing survives", () => {
+	it("leaves out the folders a nested script sits in", () => {
+		expect(defaultNameFor("backup/nightly-sync.sh")).toBe("Nightly sync");
+		expect(defaultNameFor("archive/2024/purge_old_logs.sh")).toBe("Purge old logs");
+		expect(defaultNameFor("tools.sh/run.sh")).toBe("Run");
 		expect(defaultNameFor("_/backup.sh")).toBe("Backup");
+	});
+
+	it("falls back to the filename when nothing survives humanizing", () => {
+		expect(defaultNameFor("backup/__.sh")).toBe("__.sh");
 	});
 });
 

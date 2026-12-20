@@ -152,19 +152,14 @@ function baseName(filePath: string): string {
 }
 
 /**
- * `backup/nightly-backup.sh` becomes `Backup / Nightly backup`.
+ * `backup/nightly-backup.sh` becomes `Nightly backup`.
  *
- * The folder is part of the name because the command palette shows the name on
- * its own, and a tree of scripts makes two called `backup.sh` likely.
+ * Only the script's own name is used. The folders it sits in are left out, and
+ * a name nothing survives humanizing falls back to the bare filename.
  */
 export function defaultNameFor(filePath: string): string {
-	const segments = filePath.split("/").filter((segment) => segment !== "");
-	const last = segments.length - 1;
-	const parts = segments
-		.map((segment, index) => humanize(index === last ? segment.replace(/\.sh$/i, "") : segment))
-		.filter((part) => part !== "");
-	if (parts.length === 0) return filePath;
-	return parts.join(" / ");
+	const file = baseName(filePath);
+	return humanize(file.replace(/\.sh$/i, "")) || file || filePath;
 }
 
 function humanize(segment: string): string {
