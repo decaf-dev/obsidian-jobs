@@ -20,6 +20,7 @@ import {
 	getHelperPaths,
 	getLauncherPaths,
 	isGuardedLocation,
+	launcherName,
 	pruneLauncherNames,
 	pruneLaunchers,
 	readAccessState,
@@ -548,13 +549,13 @@ export class JobService {
 		const removed = result.removed.filter((job) => listed.includes(job.fileName));
 		if (moved.length === 1) {
 			const [job] = moved;
-			new Notice(`${job.name} now runs ${job.fileName}.`);
+			new Notice(`${jobLabel(job.name)} now runs ${job.fileName}.`);
 		} else if (moved.length > 1) {
 			new Notice(`${moved.length} jobs followed their scripts to a new folder.`);
 		}
 		if (removed.length === 1) {
 			const [job] = removed;
-			new Notice(`${job.name} was removed: ${job.fileName} is no longer in the jobs folder.`);
+			new Notice(`${jobLabel(job.name)} was removed: ${job.fileName} is no longer in the jobs folder.`);
 		} else if (removed.length > 1) {
 			new Notice(`${removed.length} jobs were removed: their scripts are gone.`);
 		}
@@ -716,7 +717,7 @@ export class JobService {
 		// fails to load reports itself separately. Renames and schedule edits
 		// stay quiet, since the row already shows their result.
 		if (patch.enabled !== undefined && patch.enabled !== previous.enabled) {
-			new Notice(`${job.name} is now ${job.enabled ? "enabled" : "disabled"}.`);
+			new Notice(`${jobLabel(job.name)} is now ${job.enabled ? "enabled" : "disabled"}.`);
 		}
 	}
 
@@ -844,14 +845,14 @@ export class JobService {
 		const resumed = jobs.filter((job) => !before.has(job.id) && after.has(job.id));
 
 		if (stopped.length === 1) {
-			new Notice(`${stopped[0].name} is no longer in Include files, so it is coming off its schedule.`);
+			new Notice(`${jobLabel(stopped[0].name)} is no longer in Include files, so it is coming off its schedule.`);
 		} else if (stopped.length > 1) {
 			new Notice(
 				`${stopped.length} enabled jobs are no longer in Include files, so they are coming off their schedules.`
 			);
 		}
 		if (resumed.length === 1) {
-			new Notice(`${resumed[0].name} is in Include files again, so it is going back on its schedule.`);
+			new Notice(`${jobLabel(resumed[0].name)} is in Include files again, so it is going back on its schedule.`);
 		} else if (resumed.length > 1) {
 			new Notice(
 				`${resumed.length} enabled jobs are in Include files again, so they are going back on their schedules.`
@@ -874,22 +875,22 @@ export class JobService {
 		// change while the folder cannot be scanned. It must not run a script
 		// the user has just taken off the list.
 		if (!this.includeRules().includes(job.fileName)) {
-			new Notice(`${job.name}: its script is not in Include files.`);
+			new Notice(`${jobLabel(job.name)}: its script is not in Include files.`);
 			return;
 		}
 
 		if (!isSafeScriptPath(job.fileName)) {
 			// Reconciliation marks such a job missing, so this is only reachable
 			// from a data.json written by hand or by whatever syncs the vault.
-			new Notice(`${job.name}: its script path is not inside the jobs folder.`);
+			new Notice(`${jobLabel(job.name)}: its script path is not inside the jobs folder.`);
 			return;
 		}
 		if (job.missing) {
-			new Notice(`${job.name}: script not found in the jobs folder.`);
+			new Notice(`${jobLabel(job.name)}: script not found in the jobs folder.`);
 			return;
 		}
 		if (this.running.has(id)) {
-			new Notice(`${job.name} is already running.`);
+			new Notice(`${jobLabel(job.name)} is already running.`);
 			return;
 		}
 		// Claimed before anything is awaited, so two quick starts from the
@@ -902,7 +903,7 @@ export class JobService {
 			// A marker left for a load whose start never came would otherwise make
 			// the runner skip this run as that start.
 			await fs.rm(getSkipLoadPath(this.paths, id), { force: true }).catch(() => undefined);
-			new Notice(`Running ${job.name}...`);
+			new Notice(`Running ${jobLabel(job.name)}...`);
 
 			// Identical arguments to a scheduled run, and the same starting
 			// environment, so the two cannot diverge in what they do or in which
@@ -926,16 +927,16 @@ export class JobService {
 			// This invocation's own exit code, so a stop of some other run of
 			// the job can never be reported as this one's.
 			if (result.code === STOPPED_EXIT_CODE) {
-				new Notice(`${job.name} was stopped.`);
+				new Notice(`${jobLabel(job.name)} was stopped.`);
 			} else if (result.code === 75) {
-				new Notice(`${job.name} is already running.`);
+				new Notice(`${jobLabel(job.name)} is already running.`);
 			} else if (result.code === 0) {
-				new Notice(`${job.name} finished.`);
+				new Notice(`${jobLabel(job.name)} finished.`);
 			} else {
-				new Notice(`${job.name} failed with exit code ${result.code}. Check its log.`);
+				new Notice(`${jobLabel(job.name)} failed with exit code ${result.code}. Check its log.`);
 			}
 		} catch (error) {
-			new Notice(`${job.name} could not be started: ${message(error)}`);
+			new Notice(`${jobLabel(job.name)} could not be started: ${message(error)}`);
 		} finally {
 			this.running.delete(id);
 			await this.readStatuses();
@@ -1023,22 +1024,22 @@ export class JobService {
 		const current = await this.findRun(id);
 		if (current === null) {
 			new Notice(
-				observed === undefined ? `${job.name} is not running.` : `${job.name} has already finished.`
+				observed === undefined ? `${jobLabel(job.name)} is not running.` : `${jobLabel(job.name)} has already finished.`
 			);
 			return;
 		}
 		if (observed !== undefined && !sameRun(current, observed)) {
-			new Notice(`${job.name} has started another run since. Open its menu again to stop that one.`);
+			new Notice(`${jobLabel(job.name)} has started another run since. Open its menu again to stop that one.`);
 			return;
 		}
 
 		try {
 			process.kill(current.pid, "SIGTERM");
 		} catch (error) {
-			new Notice(`${job.name} could not be stopped: ${message(error)}`);
+			new Notice(`${jobLabel(job.name)} could not be stopped: ${message(error)}`);
 			return;
 		}
-		new Notice(`Stopping ${job.name}...`);
+		new Notice(`Stopping ${jobLabel(job.name)}...`);
 
 		// Run now reports on its own run when it returns. Any other is
 		// followed here until its runner has let go of the lock.
@@ -1062,11 +1063,11 @@ export class JobService {
 		await this.readRuns();
 		this.notify();
 		if (!gone) {
-			new Notice(`${job.name} has not stopped yet. Check its log.`);
+			new Notice(`${jobLabel(job.name)} has not stopped yet. Check its log.`);
 		} else if (this.statuses.get(job.id)?.stopped) {
-			new Notice(`${job.name} was stopped.`);
+			new Notice(`${jobLabel(job.name)} was stopped.`);
 		} else {
-			new Notice(`${job.name} finished before it could be stopped.`);
+			new Notice(`${jobLabel(job.name)} finished before it could be stopped.`);
 		}
 	}
 
@@ -1075,14 +1076,14 @@ export class JobService {
 		const job = this.findJob(id);
 		if (job === undefined || this.paths === null) return;
 		if (!isSafeScriptPath(job.fileName)) {
-			new Notice(`${job.name}: its script path is not inside the jobs folder.`);
+			new Notice(`${jobLabel(job.name)}: its script path is not inside the jobs folder.`);
 			return;
 		}
 		const scriptPath = getScriptPath(this.paths, job.fileName);
 		try {
 			await fs.access(scriptPath);
 		} catch {
-			new Notice(`${job.name}: script not found in the jobs folder.`);
+			new Notice(`${jobLabel(job.name)}: script not found in the jobs folder.`);
 			return;
 		}
 		try {
@@ -1101,7 +1102,12 @@ export class JobService {
 		try {
 			await fs.access(logPath);
 		} catch {
-			new Notice("This job has not produced a log yet.");
+			const name = this.findJob(id)?.name;
+			new Notice(
+				name === undefined
+					? "This job has not produced a log yet."
+					: `${jobLabel(name)} has not produced a log yet.`
+			);
 			return;
 		}
 		window.open(fileUrl(logPath));
@@ -1298,8 +1304,9 @@ export class JobService {
 
 		const newFailures = [...errors.keys()].filter((id) => !this.agentErrors.has(id));
 		if (newFailures.length === 1) {
-			const name = this.findJob(newFailures[0])?.name ?? "A job";
-			new Notice(`${name} could not be scheduled. See its row in the settings.`);
+			const name = this.findJob(newFailures[0])?.name;
+			const label = name === undefined ? "A job" : jobLabel(name);
+			new Notice(`${label} could not be scheduled. See its row in the settings.`);
 		} else if (newFailures.length > 1) {
 			new Notice(`${newFailures.length} jobs could not be scheduled. See the settings.`);
 		}
@@ -1638,6 +1645,14 @@ export class JobService {
 
 function randomSuffix(): string {
 	return Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+}
+
+/**
+ * How a toast names a job: `Obsidian Job (Nightly backup)`. It is the name
+ * macOS lists the job under, so a slash in the name shows as a dash here too.
+ */
+function jobLabel(name: string): string {
+	return launcherName(name);
 }
 
 function message(error: unknown): string {

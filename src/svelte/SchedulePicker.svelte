@@ -2,8 +2,8 @@
 	import {
 		HOUR_STEPS,
 		MINUTE_STEPS,
-		describeSchedule,
 		formatTime,
+		ordinal,
 		parseTime,
 		withKind,
 	} from "../obsidian/schedule";
@@ -13,13 +13,11 @@
 		/** Ties the first dropdown to the caller's visible label. */
 		id: string;
 		value: Schedule;
-		runAtLogin: boolean;
 		disabled?: boolean;
 		onCommit: (schedule: Schedule) => void;
-		onRunAtLogin: (runAtLogin: boolean) => void;
 	}
 
-	let { id, value, runAtLogin, disabled = false, onCommit, onRunAtLogin }: Props = $props();
+	let { id, value, disabled = false, onCommit }: Props = $props();
 
 	interface Choice {
 		/** The option's value: a kind, with its interval where it has one. */
@@ -77,16 +75,6 @@
 
 	// Every control commits a whole, valid schedule the moment it changes, so
 	// there is no draft to keep and nothing half-finished can reach launchd.
-	// The last line under the controls: everything chosen above, in words.
-	const note = $derived.by(() => {
-		const login =
-			runAtLogin && value.kind !== "login" && value.kind !== "manual" ? ", and each time you log in" : "";
-		const when = `${describeSchedule(value)}${login}`;
-		return value.kind === "monthly" && value.day > 28
-			? `${when}. Months that are too short are skipped.`
-			: when;
-	});
-
 	function selected(event: Event): string {
 		return (event.currentTarget as HTMLSelectElement).value;
 	}
@@ -105,8 +93,8 @@
 	function onTime(event: Event) {
 		if (value.kind !== "daily" && value.kind !== "weekly" && value.kind !== "monthly") return;
 		// An emptied field is not a time. The saved one stays, and is put back
-		// in the field: left blank, it would disagree with the line below and
-		// with what launchd runs.
+		// in the field: left blank, the field would show no time while the
+		// saved schedule, and so launchd, still runs at the old one.
 		const input = event.currentTarget as HTMLInputElement;
 		const time = parseTime(input.value);
 		if (time === null) input.value = formatTime(value.hour, value.minute);
@@ -196,24 +184,13 @@
 				/>
 			</span>
 		</div>
-	{/if}
 
-	<!-- With the other controls, above the line that sums them up. Below it,
-	     the checkbox read as an afterthought to the description. A manual job
-	     has no agent for launchd to start at login, so it has no checkbox. -->
-	{#if value.kind !== "login" && value.kind !== "manual"}
-		<label class="jobs-schedule-login">
-			<input
-				type="checkbox"
-				checked={runAtLogin}
-				{disabled}
-				onchange={(event) => onRunAtLogin((event.currentTarget as HTMLInputElement).checked)}
-			/>
-			Also run at login
-		</label>
+		<!-- launchd skips a month that has no such day rather than running on
+		     its last day, which is easy to miss for the 29th to the 31st. -->
+		{#if value.kind === "monthly" && value.day > 28}
+			<div class="jobs-schedule-warning">Skipped in months that have no {ordinal(value.day)}.</div>
+		{/if}
 	{/if}
-
-	<div class="jobs-schedule-note">{note}</div>
 </div>
 
 <style>
@@ -306,19 +283,8 @@
 		color: var(--text-on-accent);
 	}
 
-	.jobs-schedule-note {
+	.jobs-schedule-warning {
 		font-size: var(--font-ui-smaller);
-		color: var(--text-muted);
-	}
-
-	/* A control, so it is set in the same size and colour as the ones above
-	   it rather than as small print. */
-	.jobs-schedule-login {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		width: fit-content;
-		font-size: var(--font-ui-small);
-		color: var(--text-normal);
+		color: var(--text-warning);
 	}
 </style>

@@ -177,8 +177,6 @@ export function toCalendarIntervals(schedule: Schedule): CalendarInterval[] {
 	}
 }
 
-const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 export function formatTime(hour: number, minute: number): string {
 	return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
@@ -193,7 +191,8 @@ export function parseTime(raw: string): { hour: number; minute: number } | null 
 	return { hour, minute };
 }
 
-function ordinal(day: number): string {
+/** `1st`, `22nd`, `13th`. */
+export function ordinal(day: number): string {
 	const tens = day % 100;
 	if (tens >= 11 && tens <= 13) return `${day}th`;
 	switch (day % 10) {
@@ -205,63 +204,6 @@ function ordinal(day: number): string {
 			return `${day}rd`;
 		default:
 			return `${day}th`;
-	}
-}
-
-function describeWeekdays(weekdays: readonly number[]): string {
-	const key = weekdays.join(",");
-	if (weekdays.length === 7) return "Every day";
-	if (key === "1,2,3,4,5") return "Every weekday";
-	if (key === "0,6") return "Every Saturday and Sunday";
-	const labels = weekdays.map((day) => DAY_LABELS[day]);
-	if (labels.length === 1) return `Every ${labels[0]}`;
-	return `Every ${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
-}
-
-/** A sentence for the settings UI, and for anywhere else a schedule is named. */
-/**
- * "a, b and c". Past four the list is cut short: every 5 minutes is twelve
- * times an hour, and three are enough to show the pattern.
- */
-function listTimes(times: readonly string[]): string {
-	if (times.length > 4) return `${times.slice(0, 3).join(", ")} and so on`;
-	if (times.length === 1) return times[0];
-	return `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}`;
-}
-
-/**
- * Says when a schedule runs, for the line under the picker.
- *
- * An interval is described by the clock times it lands on rather than by
- * repeating "every 15 minutes", which the picker already shows. The times are
- * the part that is not obvious: intervals are pinned to the clock, not counted
- * from when the job was switched on.
- */
-export function describeSchedule(schedule: Schedule): string {
-	switch (schedule.kind) {
-		case "minutes": {
-			const times: string[] = [];
-			for (let minute = 0; minute < 60; minute += schedule.every) {
-				times.push(`:${String(minute).padStart(2, "0")}`);
-			}
-			return `Each hour at ${listTimes(times)}`;
-		}
-		case "hours": {
-			if (schedule.every === 1) return "On the hour";
-			const times: string[] = [];
-			for (let hour = 0; hour < 24; hour += schedule.every) times.push(formatTime(hour, 0));
-			return `At ${listTimes(times)}`;
-		}
-		case "daily":
-			return `Every day at ${formatTime(schedule.hour, schedule.minute)}`;
-		case "weekly":
-			return `${describeWeekdays(schedule.weekdays)} at ${formatTime(schedule.hour, schedule.minute)}`;
-		case "monthly":
-			return `On the ${ordinal(schedule.day)} of every month at ${formatTime(schedule.hour, schedule.minute)}`;
-		case "login":
-			return "Each time you log in";
-		case "manual":
-			return "Only when you run it, from its menu or the command palette";
 	}
 }
 

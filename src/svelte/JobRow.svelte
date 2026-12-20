@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Menu } from "obsidian";
+	import type { MenuItem } from "obsidian";
 	import type { JobService, JobView, RunHandle } from "../obsidian/job-service";
 	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
@@ -43,6 +44,9 @@
 	// A manual job is never handed to launchd, so there is nothing to switch
 	// on or off, and nothing that can fail to be scheduled.
 	const manual = $derived(job.schedule.kind === "manual");
+	// Only at login and Manual already say when they run, so neither has a
+	// separate at-login switch.
+	const offersRunAtLogin = $derived(job.schedule.kind !== "login" && !manual);
 	const canEnable = $derived(!blocked && errors.length === 0);
 	// A job that develops a problem after it was turned on must still be
 	// switchable off, so the guard covers turning one on and nothing else.
@@ -54,6 +58,19 @@
 				? "Stop scheduling this job"
 				: "Schedule this job"
 	);
+
+	/**
+	 * Gives a checked menu item the state a screen reader announces. In
+	 * Obsidian's own menus `setChecked` only draws a check mark; native menus
+	 * get a real checkbox and never show this element. `dom` is not in
+	 * Obsidian's types, so it is left alone if it is ever missing.
+	 */
+	function markCheckable(item: MenuItem, checked: boolean) {
+		const dom: unknown = (item as unknown as { dom?: unknown }).dom;
+		if (!(dom instanceof HTMLElement)) return;
+		dom.setAttribute("role", "menuitemcheckbox");
+		dom.setAttribute("aria-checked", String(checked));
+	}
 
 	/**
 	 * Built on each open rather than kept, because whether Kill process is
@@ -100,6 +117,18 @@
 						if (shown !== null) void service.killJob(job.id, shown);
 					})
 			);
+		}
+		if (offersRunAtLogin) {
+			menu.addSeparator();
+			menu.addItem((item) => {
+				item
+					.setTitle("Also run at login")
+					.setIcon("log-in")
+					.setChecked(job.runAtLogin)
+					.setDisabled(job.missing)
+					.onClick(() => void service.updateJob(job.id, { runAtLogin: !job.runAtLogin }));
+				markCheckable(item, job.runAtLogin);
+			});
 		}
 		menu.addSeparator();
 		menu.addItem((item) =>
@@ -197,10 +226,8 @@
 				<SchedulePicker
 					id={scheduleId}
 					value={job.schedule}
-					runAtLogin={job.runAtLogin}
 					disabled={job.missing}
 					onCommit={(schedule) => void service.updateJob(job.id, { schedule })}
-					onRunAtLogin={(runAtLogin) => void service.updateJob(job.id, { runAtLogin })}
 				/>
 			</div>
 		</div>
@@ -271,7 +298,7 @@
 					<button
 						bind:this={menuButton}
 						type="button"
-						class="clickable-icon jobs-menu"
+						class="jobs-menu"
 						aria-label="Actions for {job.name}"
 						aria-haspopup="menu"
 						title="Run, stop, logs and more"
@@ -279,8 +306,8 @@
 					>
 						<svg
 							xmlns="http://www.w3.org/2000/svg"
-							width="16"
-							height="16"
+							width="20"
+							height="20"
 							viewBox="0 0 24 24"
 							fill="currentColor"
 							stroke="none"
@@ -450,11 +477,11 @@
 		outline: var(--toggle-s-border-width) solid var(--background-modifier-border-focus);
 	}
 
-	/* clickable-icon supplies the hover and focus styling; Obsidian's bare
-	   button chrome has to come back off. */
+	/* Keeps Obsidian's own button chrome, so it reads as a button like any
+	   other in the settings. Only the icon's colour is pinned, since a bare
+	   SVG would otherwise take whatever the button's text colour happens to be. */
 	.jobs-menu {
-		box-shadow: none;
-		background: transparent;
+		color: var(--text-normal);
 	}
 
 	.jobs-remove {

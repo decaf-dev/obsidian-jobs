@@ -3,8 +3,8 @@ import {
 	DEFAULT_SCHEDULE,
 	HOUR_STEPS,
 	MINUTE_STEPS,
-	describeSchedule,
 	formatTime,
+	ordinal,
 	parseTime,
 	toCalendarIntervals,
 	validateSchedule,
@@ -128,44 +128,13 @@ describe("toCalendarIntervals", () => {
 	});
 });
 
-describe("describeSchedule", () => {
-	it("names each kind", () => {
-		expect(describeSchedule({ kind: "minutes", every: 30 })).toBe("Each hour at :00 and :30");
-		expect(describeSchedule({ kind: "minutes", every: 15 })).toBe("Each hour at :00, :15, :30 and :45");
-		expect(describeSchedule({ kind: "minutes", every: 5 })).toBe("Each hour at :00, :05, :10 and so on");
-		expect(describeSchedule({ kind: "hours", every: 1 })).toBe("On the hour");
-		expect(describeSchedule({ kind: "hours", every: 12 })).toBe("At 00:00 and 12:00");
-		expect(describeSchedule({ kind: "hours", every: 6 })).toBe("At 00:00, 06:00, 12:00 and 18:00");
-		expect(describeSchedule({ kind: "hours", every: 2 })).toBe("At 00:00, 02:00, 04:00 and so on");
-		expect(describeSchedule({ kind: "daily", hour: 3, minute: 0 })).toBe("Every day at 03:00");
-		expect(describeSchedule({ kind: "monthly", day: 1, hour: 9, minute: 5 })).toBe(
-			"On the 1st of every month at 09:05"
-		);
-		expect(describeSchedule({ kind: "monthly", day: 22, hour: 9, minute: 5 })).toBe(
-			"On the 22nd of every month at 09:05"
-		);
-		expect(describeSchedule({ kind: "monthly", day: 13, hour: 9, minute: 5 })).toBe(
-			"On the 13th of every month at 09:05"
-		);
-		expect(describeSchedule({ kind: "login" })).toBe("Each time you log in");
-		expect(describeSchedule({ kind: "manual" })).toMatch(/^Only when you run it/);
-	});
-
-	it("groups weekdays the way people say them", () => {
-		const at = { hour: 9, minute: 0 };
-		expect(describeSchedule({ kind: "weekly", weekdays: [1], ...at })).toBe("Every Monday at 09:00");
-		expect(describeSchedule({ kind: "weekly", weekdays: [1, 2, 3, 4, 5], ...at })).toBe(
-			"Every weekday at 09:00"
-		);
-		expect(describeSchedule({ kind: "weekly", weekdays: [0, 6], ...at })).toBe(
-			"Every Saturday and Sunday at 09:00"
-		);
-		expect(describeSchedule({ kind: "weekly", weekdays: [1, 3, 5], ...at })).toBe(
-			"Every Monday, Wednesday and Friday at 09:00"
-		);
-		expect(describeSchedule({ kind: "weekly", weekdays: [0, 1, 2, 3, 4, 5, 6], ...at })).toBe(
-			"Every day at 09:00"
-		);
+describe("ordinal", () => {
+	it("picks the suffix English uses", () => {
+		expect(ordinal(1)).toBe("1st");
+		expect(ordinal(22)).toBe("22nd");
+		expect(ordinal(23)).toBe("23rd");
+		expect(ordinal(13)).toBe("13th");
+		expect(ordinal(31)).toBe("31st");
 	});
 });
 
