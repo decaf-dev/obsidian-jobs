@@ -2,17 +2,17 @@ import { FileSystemAdapter } from "obsidian";
 import type { App } from "obsidian";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { CRON_FOLDER_NAME, LOCKS_DIR_NAME, LOGS_DIR_NAME, RUNNER_FILE_NAME } from "./settings";
+import { JOBS_FOLDER_NAME, LOCKS_DIR_NAME, LOGS_DIR_NAME, RUNNER_FILE_NAME } from "./settings";
 
-/** The vault is not backed by a real directory, so cron has nothing to run. */
+/** The vault is not backed by a real directory, so a scheduled job has nothing to run. */
 export class VaultPathError extends Error {
 	constructor() {
-		super("This vault is not stored on the local file system, so cron jobs cannot be scheduled.");
+		super("This vault is not stored on the local file system, so jobs cannot be scheduled.");
 		this.name = "VaultPathError";
 	}
 }
 
-export interface CronPaths {
+export interface JobPaths {
 	/** Absolute path to the vault root; the working directory for every job. */
 	vault: string;
 	/** Absolute path to the folder holding the user's scripts. */
@@ -28,11 +28,11 @@ export function getVaultBasePath(app: App): string {
 	return adapter.getBasePath();
 }
 
-export function getCronPaths(app: App): CronPaths {
+export function getJobPaths(app: App): JobPaths {
 	const vault = getVaultBasePath(app);
 	// configDir rather than a hardcoded ".obsidian" — the config folder is
 	// user-configurable and differs in some setups.
-	const folder = path.join(vault, app.vault.configDir, CRON_FOLDER_NAME);
+	const folder = path.join(vault, app.vault.configDir, JOBS_FOLDER_NAME);
 	return {
 		vault,
 		folder,
@@ -42,15 +42,15 @@ export function getCronPaths(app: App): CronPaths {
 	};
 }
 
-export function getScriptPath(paths: CronPaths, fileName: string): string {
+export function getScriptPath(paths: JobPaths, fileName: string): string {
 	return path.join(paths.folder, fileName);
 }
 
-export function getLogPath(paths: CronPaths, jobId: string): string {
+export function getLogPath(paths: JobPaths, jobId: string): string {
 	return path.join(paths.logs, `${jobId}.log`);
 }
 
-export function getStatusPath(paths: CronPaths, jobId: string): string {
+export function getStatusPath(paths: JobPaths, jobId: string): string {
 	return path.join(paths.logs, `${jobId}.status`);
 }
 

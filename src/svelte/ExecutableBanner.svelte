@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { CronService, JobView } from "../obsidian/cron-service";
+	import type { JobService, JobView } from "../obsidian/job-service";
 
 	interface Props {
-		service: CronService;
+		service: JobService;
 		views: JobView[];
 	}
 
@@ -22,9 +22,9 @@
 </script>
 
 {#if visible}
-	<div class="cron-callout cron-error">
+	<div class="jobs-callout jobs-error">
 		<svg
-			class="cron-callout-icon"
+			class="jobs-callout-icon"
 			xmlns="http://www.w3.org/2000/svg"
 			width="16"
 			height="16"
@@ -41,19 +41,19 @@
 			<path d="M12 16h.01" />
 		</svg>
 
-		<div class="cron-callout-body">
-			<div class="cron-callout-title">
+		<div class="jobs-callout-body">
+			<div class="jobs-callout-title">
 				{offenders.length === 1
 					? "1 script is not executable."
 					: `${offenders.length} scripts are not executable.`}
 			</div>
-			<p>Cron cannot run them until the executable bit is set.</p>
-			<ul class="cron-callout-list">
+			<p>They cannot run on a schedule until the executable bit is set.</p>
+			<ul class="jobs-callout-list">
 				{#each offenders as view (view.job.id)}
 					<li>{view.job.fileName}</li>
 				{/each}
 			</ul>
-			<div class="cron-callout-buttons">
+			<div class="jobs-callout-buttons">
 				<button
 					type="button"
 					class="mod-cta"
@@ -68,43 +68,43 @@
 {/if}
 
 <style>
-	.cron-callout {
+	.jobs-callout {
 		display: flex;
 		gap: 10px;
 		padding: 10px 12px;
-		border: 1px solid color-mix(in srgb, var(--cron-accent) 30%, transparent);
+		border: 1px solid color-mix(in srgb, var(--jobs-accent) 30%, transparent);
 		border-radius: var(--radius-m);
-		background: color-mix(in srgb, var(--cron-accent) 8%, transparent);
+		background: color-mix(in srgb, var(--jobs-accent) 8%, transparent);
 		font-size: var(--font-ui-small);
 	}
 
-	.cron-error {
-		--cron-accent: var(--text-error);
+	.jobs-error {
+		--jobs-accent: var(--text-error);
 	}
 
-	.cron-callout-icon {
+	.jobs-callout-icon {
 		flex-shrink: 0;
 		margin-top: 2px;
-		color: var(--cron-accent);
+		color: var(--jobs-accent);
 	}
 
-	.cron-callout-body {
+	.jobs-callout-body {
 		min-width: 0;
 	}
 
-	.cron-callout-title {
+	.jobs-callout-title {
 		font-weight: var(--font-semibold);
-		color: var(--cron-accent);
+		color: var(--jobs-accent);
 	}
 
-	.cron-callout-body p {
+	.jobs-callout-body p {
 		margin: 6px 0 0;
 		color: var(--text-muted);
 		line-height: 1.5;
 		overflow-wrap: anywhere;
 	}
 
-	.cron-callout-list {
+	.jobs-callout-list {
 		margin: 6px 0 0;
 		padding-left: 20px;
 		font-family: var(--font-monospace);
@@ -113,7 +113,7 @@
 		overflow-wrap: anywhere;
 	}
 
-	.cron-callout-buttons {
+	.jobs-callout-buttons {
 		display: flex;
 		gap: 8px;
 		flex-wrap: wrap;

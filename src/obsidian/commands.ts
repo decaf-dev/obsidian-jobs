@@ -1,7 +1,7 @@
 import type { Plugin } from "obsidian";
-import type { CronJob } from "./settings";
+import type { Job } from "./settings";
 
-function commandId(job: CronJob): string {
+function commandId(job: Job): string {
 	// addCommand is documented to prefix the id with the plugin's own id.
 	return `run-${job.id}`;
 }
@@ -16,7 +16,7 @@ function removeCommand(plugin: Plugin, id: string): void {
 	plugin.removeCommand(`${plugin.manifest.id}:${id}`);
 }
 
-function commandName(job: CronJob): string {
+function commandName(job: Job): string {
 	return `Run script: ${job.name}`;
 }
 
@@ -36,14 +36,14 @@ function commandName(job: CronJob): string {
  */
 export function syncJobCommands(
 	plugin: Plugin,
-	jobs: readonly CronJob[],
+	jobs: readonly Job[],
 	registered: ReadonlyMap<string, string>,
 	onRun: (jobId: string) => void,
 	options: { resequence?: boolean } = {}
 ): Map<string, string> {
 	const next = new Map(registered);
 
-	const desired = new Map<string, CronJob>();
+	const desired = new Map<string, Job>();
 	for (const job of jobs) desired.set(commandId(job), job);
 
 	for (const [id, name] of registered) {

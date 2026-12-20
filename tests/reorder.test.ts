@@ -1,22 +1,23 @@
 import { describe, expect, it } from "bun:test";
 import { moveJob } from "../src/obsidian/reorder";
-import type { CronJob } from "../src/obsidian/settings";
+import type { Job } from "../src/obsidian/settings";
 
-function job(fileName: string): CronJob {
+function job(fileName: string): Job {
 	return {
 		id: `${fileName.replace(/[^a-z0-9]+/gi, "-")}-fixed`,
 		fileName,
 		name: fileName,
-		schedule: "0 3 * * *",
+		schedule: { kind: "daily", hour: 3, minute: 0 },
+		runAtLogin: false,
 		enabled: false,
 		missing: false,
 	};
 }
 
-const names = (jobs: readonly CronJob[]) => jobs.map((entry) => entry.fileName);
+const names = (jobs: readonly Job[]) => jobs.map((entry) => entry.fileName);
 
 /** a.sh, b.sh, c.sh, d.sh */
-function list(): CronJob[] {
+function list(): Job[] {
 	return ["a.sh", "b.sh", "c.sh", "d.sh"].map(job);
 }
 

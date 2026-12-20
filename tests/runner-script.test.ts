@@ -30,7 +30,7 @@ async function job(name: string, body: string): Promise<string> {
 }
 
 beforeEach(async () => {
-	dir = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-cron-jobs-"));
+	dir = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-jobs-runner-"));
 	runner = path.join(dir, "_runner.sh");
 });
 
@@ -99,7 +99,7 @@ describe("buildRunnerScript", () => {
 		await writeRunner();
 		const script = await job(
 			"env.sh",
-			'#!/bin/sh\necho "id=$OBSIDIAN_CRON_JOB_ID vault=$OBSIDIAN_VAULT_PATH"\n'
+			'#!/bin/sh\necho "id=$OBSIDIAN_JOB_ID vault=$OBSIDIAN_VAULT_PATH"\n'
 		);
 
 		await run(runner, ["env-1", script]);
@@ -107,7 +107,7 @@ describe("buildRunnerScript", () => {
 		expect(log).toContain(`id=env-1 vault=${dir}`);
 	});
 
-	it("prepends extraPath so cron jobs can find non-default binaries", async () => {
+	it("prepends extraPath so jobs can find non-default binaries", async () => {
 		const binDir = path.join(dir, "bin");
 		await fs.mkdir(binDir);
 		await fs.writeFile(path.join(binDir, "only-here"), "#!/bin/sh\necho found it\n", {
@@ -237,12 +237,11 @@ describe("detectLoginShell", () => {
 		expect(detectLoginShell("  ")).toBe(detectLoginShell(null));
 	});
 
-	it("falls back to a platform default", () => {
+	it("falls back to the macOS default", () => {
 		const previous = process.env.SHELL;
 		delete process.env.SHELL;
 		try {
-			const expected = os.platform() === "darwin" ? "/bin/zsh" : "/bin/bash";
-			expect(detectLoginShell(null)).toBe(expected);
+			expect(detectLoginShell(null)).toBe("/bin/zsh");
 		} finally {
 			if (previous !== undefined) process.env.SHELL = previous;
 		}

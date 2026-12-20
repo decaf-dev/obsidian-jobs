@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "obsidian-cron-jobs",
+      "name": "obsidian-jobs",
       "dependencies": {
         "svelte": "^5.57.0",
       },

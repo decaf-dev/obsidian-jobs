@@ -1,52 +1,70 @@
 import { Notice, debounce } from "obsidian";
 import fs from "node:fs/promises";
 import os from "node:os";
-import {
-	MalformedManagedBlockError,
-	buildManagedBlock,
-	spliceManagedBlock,
-} from "./crontab-block";
-import type { ManagedEntry } from "./crontab-block";
-import {
-	CrontabCommandError,
-	readCrontab,
-	readCrontabSync,
-	resolveCrontabBinary,
-	writeCrontab,
-	writeCrontabSync,
-} from "./crontab-io";
+import path from "node:path";
 import { removeJobCommands, syncJobCommands } from "./commands";
 import { getEnvironmentDiagnostics, getJobDiagnostics, isSchedulable } from "./diagnostics";
 import type { Diagnostic } from "./diagnostics";
+import { run } from "./exec";
+import {
+	ENV_ACCESS_FILE,
+	ENV_JOB_ID,
+	ENV_JOB_SCRIPT,
+	ENV_RUNNER,
+	ENV_VAULT_PATH,
+	accessFilePath,
+	ensureHelperApp,
+	getHelperPaths,
+	readAccessState,
+} from "./helper-app";
+import type { AccessState } from "./helper-app";
 import { createIgnoreRules } from "./ignore-rules";
 import type { IgnoreRules } from "./ignore-rules";
+import {
+	LABEL_PREFIX,
+	agentLabel,
+	buildAgentPlist,
+	parseAgentLabel,
+	vaultKey,
+	vaultLabelPrefix,
+} from "./launch-agent";
+import {
+	bootout,
+	bootstrap,
+	guiDomain,
+	installAgent,
+	launchAgentsDir,
+	listAgentLabels,
+	readAgentEnvironment,
+	removeAgent,
+	removeAgentsSync,
+} from "./launchctl";
+import type { AgentFiles } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
 import { moveJob as movedJobList } from "./reorder";
 import { detectLoginShell, ensureRunnerScript } from "./runner-script";
-import { run } from "./exec";
+import { toCalendarIntervals } from "./schedule";
 import {
-	ensureCronFolders,
+	ensureJobFolders,
 	makeExecutable,
 	scanScripts,
-	watchCronFolder,
+	watchJobsFolder,
 } from "./script-scanner";
 import type { ScriptInfo, StopWatching } from "./script-scanner";
-import { shellSingleQuote } from "./shell-quote";
-import { validateCronExpression } from "./cron-expression";
 import { isSafeScriptPath } from "./settings";
-import type { CronJob, CronSettings } from "./settings";
-import type CronPlugin from "../main";
-import { fileUrl, getCronPaths, getLogPath, getScriptPath, getStatusPath } from "./vault-paths";
-import type { CronPaths } from "./vault-paths";
+import type { Job, JobsSettings } from "./settings";
+import type JobsPlugin from "../main";
+import { fileUrl, getJobPaths, getLogPath, getScriptPath, getStatusPath } from "./vault-paths";
+import type { JobPaths } from "./vault-paths";
 
 export interface JobStatus {
-	/** Unix seconds of the last completed run, from either cron or Run now. */
+	/** Unix seconds of the last completed run, from either launchd or Run now. */
 	ranAt: number;
 	exitCode: number;
 }
 
 export interface JobView {
-	job: CronJob;
+	job: Job;
 	script: ScriptInfo | undefined;
 	diagnostics: Diagnostic[];
 	scheduled: boolean;
@@ -54,34 +72,57 @@ export interface JobView {
 	running: boolean;
 }
 
+interface DesiredAgent extends AgentFiles {
+	jobId: string;
+}
+
 const POLL_INTERVAL_MS = 30_000;
 const SYNC_DEBOUNCE_MS = 800;
+/** How long an access check waits for the user to answer macOS before letting polling take over. */
+const ACCESS_CHECK_WAIT_MS = 90_000;
 
-export class CronService {
-	private paths: CronPaths | null = null;
+export class JobService {
+	private paths: JobPaths | null = null;
 	private scripts: ScriptInfo[] = [];
 	private statuses = new Map<string, JobStatus>();
 	private running = new Set<string>();
-	private crontabBin: string | null = null;
-	private crontabError: string | null = null;
-	private blockError: string | null = null;
 	private setupError: string | null = null;
 	private scanError: string | null = null;
-	private resolvedPath: string | null = null;
-	private loginShell = "/bin/sh";
 	private pathError: string | null = null;
+	private helperError: string | null = null;
+	private launchdError: string | null = null;
+	/** Job id -> why launchd would not load it. */
+	private agentErrors = new Map<string, string>();
+	private access: AccessState | null = null;
+	private checkingAccess = false;
+	private resolvedPath: string | null = null;
+	private loginShell = "/bin/zsh";
 	private stopWatching: StopWatching | null = null;
 	private listeners = new Set<() => void>();
 	/** Command id -> the name it was registered under. */
 	private commands: ReadonlyMap<string, string> = new Map();
-	/** Guards against rewriting the crontab when nothing cron cares about changed. */
+	/** Guards against touching launchd when nothing it cares about changed. */
 	private lastSignature: string | null = null;
-	/** Tail of the chain that serializes crontab read/modify/write cycles. */
-	private crontabQueue: Promise<unknown> = Promise.resolve();
+	/** Tail of the chain that serializes changes to this vault's agents. */
+	private agentQueue: Promise<unknown> = Promise.resolve();
 
-	readonly requestCrontabSync = debounce(() => void this.syncCrontab(), SYNC_DEBOUNCE_MS, true);
+	private readonly platform = os.platform();
+	private readonly helper = getHelperPaths();
+	private helperReady = false;
+	private readonly domain = guiDomain();
+	private readonly agentsDir = launchAgentsDir();
+	/** Set with `paths`: which of the agents in the shared folder are this vault's. */
+	private key = "";
+	/**
+	 * Set on unload. Start-up and syncing are asynchronous, so either can
+	 * still be under way when the plugin is disabled, and a job loaded after
+	 * the teardown would outlive the plugin with nothing left to remove it.
+	 */
+	private disposed = false;
 
-	constructor(private readonly plugin: CronPlugin) {}
+	readonly requestAgentSync = debounce(() => void this.syncAgents(), SYNC_DEBOUNCE_MS, true);
+
+	constructor(private readonly plugin: JobsPlugin) {}
 
 	/**
 	 * The ignore lists as a matcher. Rebuilt per use rather than cached: the
@@ -97,38 +138,62 @@ export class CronService {
 
 	async initialize(): Promise<void> {
 		try {
-			this.paths = getCronPaths(this.plugin.app);
+			this.paths = getJobPaths(this.plugin.app);
+			this.key = vaultKey(this.paths.vault);
 		} catch (error) {
-			this.pathError = error instanceof Error ? error.message : String(error);
+			this.pathError = message(error);
+			this.notify();
+			return;
+		}
+
+		// launchd is the scheduler, so there is nothing to start anywhere else.
+		// The diagnostics say so; see `getEnvironmentDiagnostics`.
+		if (this.platform !== "darwin") {
 			this.notify();
 			return;
 		}
 
 		try {
 			this.loginShell = detectLoginShell(this.plugin.settings.loginShellOverride);
-			this.crontabBin = await resolveCrontabBinary();
 
-			await ensureCronFolders(this.paths);
+			await ensureJobFolders(this.paths);
 			await this.writeRunner();
 			await this.refreshFromDisk();
 
-			this.stopWatching = watchCronFolder(this.paths, () => void this.refreshFromDisk());
-
-			// Sync once on load: this also heals a block left stale by a crash, or
-			// by settings edited while Obsidian was closed.
-			await this.syncCrontab({ force: true });
+			this.stopWatching = watchJobsFolder(this.paths, () => void this.refreshFromDisk());
 			this.setupError = null;
 		} catch (error) {
 			// A read-only vault or an unwritable runner must not leave the plugin
 			// half-started and silent: record it, and let polling retry.
 			this.setupError = message(error);
 		}
+
+		await this.prepareHelper();
+		await this.readAccess();
 		this.notify();
+
+		// Sync once on load: this also heals agents left stale by a crash, by
+		// settings edited while Obsidian was closed, or by a job switched off
+		// in System Settings.
+		await this.syncAgents({ force: true });
+		void this.removeOrphanedAgents();
 		void this.probeLoginShellPath();
 	}
 
+	private async prepareHelper(): Promise<void> {
+		try {
+			await ensureHelperApp(this.helper);
+			this.helperReady = true;
+			this.helperError = null;
+		} catch (error) {
+			this.helperReady = false;
+			this.helperError = message(error);
+		}
+	}
+
 	dispose(): void {
-		this.requestCrontabSync.cancel();
+		this.disposed = true;
+		this.requestAgentSync.cancel();
 		this.stopWatching?.();
 		this.stopWatching = null;
 		removeJobCommands(this.plugin, this.commands);
@@ -136,19 +201,14 @@ export class CronService {
 		this.listeners.clear();
 	}
 
-	/** Called from onunload on a real plugin disable, which cannot await. */
-	teardownCrontabSync(): void {
-		if (this.crontabBin === null) return;
-		try {
-			const current = readCrontabSync(this.crontabBin);
-			const next = spliceManagedBlock(current.text, null);
-			if (next !== current.text) {
-				writeCrontabSync(this.crontabBin, next, current.existed);
-			}
-		} catch {
-			// onunload cannot surface anything useful, and a failure here must
-			// not stop the plugin from unloading.
-		}
+	/**
+	 * Called from onunload on a real plugin disable, which cannot await.
+	 * Unloads and deletes every agent this vault has, so nothing the plugin
+	 * scheduled outlives it.
+	 */
+	teardownAgentsSync(): void {
+		if (this.paths === null || this.platform !== "darwin") return;
+		removeAgentsSync(this.agentsDir, this.domain, vaultLabelPrefix(this.key));
 	}
 
 	// --- state -------------------------------------------------------------
@@ -179,7 +239,7 @@ export class CronService {
 		}
 	}
 
-	getPaths(): CronPaths | null {
+	getPaths(): JobPaths | null {
 		return this.paths;
 	}
 
@@ -189,11 +249,20 @@ export class CronService {
 		return this.plugin.settings.jobs.map((job) => {
 			const script = byName.get(job.fileName);
 			const ignored = script === undefined && rules.ignoresPath(job.fileName);
+			const diagnostics = getJobDiagnostics(job, script, ignored);
+			const agentError = this.agentErrors.get(job.id);
+			if (agentError !== undefined) {
+				diagnostics.push({
+					level: "error",
+					message: "launchd did not load this job, so it is not running on its schedule.",
+					detail: `${agentError}. If it is switched off under System Settings > General > Login Items & Extensions, switch it back on, then rescan.`,
+				});
+			}
 			return {
 				job,
 				script,
-				diagnostics: getJobDiagnostics(job, script, ignored),
-				scheduled: isSchedulable(job, script, ignored),
+				diagnostics,
+				scheduled: isSchedulable(job, script, ignored) && agentError === undefined,
 				status: this.statuses.get(job.id) ?? null,
 				running: this.running.has(job.id),
 			};
@@ -210,16 +279,16 @@ export class CronService {
 			return [{ level: "error", message: this.pathError }];
 		}
 		const diagnostics = getEnvironmentDiagnostics({
-			platform: os.platform(),
-			crontabAvailable: this.crontabBin !== null,
+			platform: this.platform,
 			vaultPath: this.paths?.vault ?? null,
-			crontabError: this.crontabError,
-			loginShell: this.loginShell,
+			helperError: this.helperError,
+			launchdError: this.launchdError,
+			access: this.access,
 		});
 		if (this.scanError !== null) {
 			diagnostics.unshift({
 				level: "error",
-				message: "The cron folder could not be read, so the job list may be out of date.",
+				message: "The jobs folder could not be read, so the job list may be out of date.",
 				detail: this.scanError,
 			});
 		}
@@ -230,19 +299,12 @@ export class CronService {
 				detail: this.setupError,
 			});
 		}
-		if (this.blockError !== null) {
-			diagnostics.unshift({
-				level: "error",
-				message: "Your crontab has a damaged Obsidian Cron block, so no changes are being written.",
-				detail: this.blockError,
-			});
-		}
 		return diagnostics;
 	}
 
 	/** True when the environment cannot schedule anything at all. */
 	isBlocked(): boolean {
-		return this.pathError !== null || this.crontabBin === null || this.blockError !== null;
+		return this.pathError !== null || this.platform !== "darwin" || this.helperError !== null;
 	}
 
 	// --- discovery ---------------------------------------------------------
@@ -256,7 +318,7 @@ export class CronService {
 			this.scanError = null;
 		} catch (error) {
 			// An unreadable folder is not an empty one. Reconciling against an
-			// empty list would delete every job and clear the crontab block, so a
+			// empty list would delete every job and unload every agent, so a
 			// synced volume going quiet for a moment must not.
 			this.scanError = message(error);
 			this.notify();
@@ -287,20 +349,21 @@ export class CronService {
 		}
 		if (result.removed.length === 1) {
 			const [job] = result.removed;
-			new Notice(`${job.name} was removed: ${job.fileName} is no longer in the cron folder.`);
+			new Notice(`${job.name} was removed: ${job.fileName} is no longer in the jobs folder.`);
 		} else if (result.removed.length > 1) {
 			new Notice(`${result.removed.length} jobs were removed: their scripts are gone.`);
 		}
 
 		this.syncCommands();
 		await this.readStatuses();
+		await this.readAccess();
 		this.notify();
 
 		// Unconditional: a script gaining or losing its executable bit outside
-		// Obsidian changes what belongs in the crontab without changing the job
-		// list. The signature check in syncCrontab makes this free when nothing
-		// cron cares about actually moved.
-		this.requestCrontabSync();
+		// Obsidian changes what should be loaded without changing the job list.
+		// The signature check in syncAgents makes this free when nothing
+		// launchd cares about actually moved.
+		this.requestAgentSync();
 	}
 
 	/**
@@ -309,16 +372,20 @@ export class CronService {
 	 */
 	async rescan(): Promise<void> {
 		if (this.paths === null) {
-			new Notice("Cron is unavailable for this vault.");
+			new Notice("Jobs are unavailable for this vault.");
 			return;
 		}
 
 		await this.refreshFromDisk();
 
 		if (this.scanError !== null) {
-			new Notice(`Could not read the cron folder: ${this.scanError}`);
+			new Notice(`Could not read the jobs folder: ${this.scanError}`);
 			return;
 		}
+
+		// Forced, so a rescan is also how a job launchd refused gets another try
+		// once whatever stopped it has been put right.
+		await this.syncAgents({ force: true });
 
 		const count = this.scripts.length;
 		new Notice(count === 1 ? "Rescanned: 1 script found." : `Rescanned: ${count} scripts found.`);
@@ -354,7 +421,7 @@ export class CronService {
 
 	// --- mutations ---------------------------------------------------------
 
-	async updateJob(id: string, patch: Partial<CronJob>): Promise<void> {
+	async updateJob(id: string, patch: Partial<Job>): Promise<void> {
 		const jobs = this.plugin.settings.jobs;
 		const index = jobs.findIndex((job) => job.id === id);
 		if (index === -1) return;
@@ -365,11 +432,11 @@ export class CronService {
 		await this.persistSettings();
 		this.syncCommands();
 		this.notify();
-		this.requestCrontabSync();
+		this.requestAgentSync();
 
-		// Announces the user's intent, which the crontab write then follows. A
-		// write that fails reports itself separately. Renames and schedule
-		// edits stay quiet, since the row already shows their result.
+		// Announces the user's intent, which launchd then follows. A job that
+		// fails to load reports itself separately. Renames and schedule edits
+		// stay quiet, since the row already shows their result.
 		if (patch.enabled !== undefined && patch.enabled !== previous.enabled) {
 			new Notice(`${job.name} is now ${job.enabled ? "enabled" : "disabled"}.`);
 		}
@@ -380,9 +447,7 @@ export class CronService {
 	 *
 	 * The order is the array order, so this is the whole feature: the settings
 	 * write persists it and `reconcileJobs` preserves it on every later scan.
-	 * The crontab block follows, because `buildEntries` walks the same array —
-	 * cron does not care about line order, but a block that reads like the
-	 * settings pane does.
+	 * launchd has no notion of order, so nothing there changes.
 	 *
 	 * The commands are resequenced rather than diffed, since a reorder changes
 	 * no name and the diff would therefore register nothing.
@@ -395,7 +460,6 @@ export class CronService {
 		await this.persistSettings();
 		this.syncCommands({ resequence: true });
 		this.notify();
-		this.requestCrontabSync();
 	}
 
 	/**
@@ -410,7 +474,7 @@ export class CronService {
 		await this.persistSettings();
 		this.syncCommands();
 		this.notify();
-		this.requestCrontabSync();
+		this.requestAgentSync();
 	}
 
 	/**
@@ -438,11 +502,11 @@ export class CronService {
 		if (failures.length > 0) {
 			new Notice(`Could not make these scripts executable:\n${failures.join("\n")}`);
 		}
-		// refreshFromDisk syncs the crontab itself.
+		// refreshFromDisk syncs the agents itself.
 		await this.refreshFromDisk();
 	}
 
-	async updateSettings(patch: Partial<CronSettings>): Promise<void> {
+	async updateSettings(patch: Partial<JobsSettings>): Promise<void> {
 		Object.assign(this.plugin.settings, patch);
 		await this.persistSettings();
 
@@ -457,12 +521,12 @@ export class CronService {
 		if ("ignoredFolders" in patch || "ignoredFiles" in patch) {
 			// The lists decide what the scan finds, so the job list is stale the
 			// moment either changes. refreshFromDisk notifies and requests the
-			// crontab sync itself; the pair below is debounced and
+			// agent sync itself; the pair below is debounced and
 			// signature-guarded, so repeating them costs nothing.
 			await this.refreshFromDisk();
 		}
 		this.notify();
-		this.requestCrontabSync();
+		this.requestAgentSync();
 	}
 
 	// --- running -----------------------------------------------------------
@@ -474,11 +538,11 @@ export class CronService {
 		if (!isSafeScriptPath(job.fileName)) {
 			// Reconciliation marks such a job missing, so this is only reachable
 			// from a data.json written by hand or by whatever syncs the vault.
-			new Notice(`${job.name}: its script path is not inside the cron folder.`);
+			new Notice(`${job.name}: its script path is not inside the jobs folder.`);
 			return;
 		}
 		if (job.missing) {
-			new Notice(`${job.name}: script not found in the cron folder.`);
+			new Notice(`${job.name}: script not found in the jobs folder.`);
 			return;
 		}
 		if (this.running.has(id)) {
@@ -492,10 +556,13 @@ export class CronService {
 		new Notice(`Running ${job.name}...`);
 
 		try {
-			// Identical arguments to the crontab line, so a manual run and a
-			// scheduled run cannot diverge. Its own process group, so a run that
-			// overruns the timeout is stopped along with the script it started
-			// rather than being left behind holding the job's lock.
+			// Identical arguments to a scheduled run, so the two cannot diverge
+			// in what they do. They do differ in who macOS thinks is asking: this
+			// is a child of Obsidian and has Obsidian's access to guarded
+			// folders, where a scheduled run has the helper app's. Its own
+			// process group, so a run that overruns the timeout is stopped along
+			// with the script it started rather than being left behind holding
+			// the job's lock.
 			const result = await run(
 				this.paths.runner,
 				[job.id, getScriptPath(this.paths, job.fileName)],
@@ -529,149 +596,265 @@ export class CronService {
 		window.open(fileUrl(logPath));
 	}
 
-	// --- crontab -----------------------------------------------------------
+	// --- launchd -----------------------------------------------------------
 
-	private buildEntries(): ManagedEntry[] {
-		if (this.paths === null) return [];
+	private get accessFile(): string {
+		return accessFilePath(this.helper, this.key);
+	}
+
+	/** What the helper needs to find this vault, shared by every job and by the access check. */
+	private helperEnvironment(paths: JobPaths): Record<string, string> {
+		return {
+			[ENV_RUNNER]: paths.runner,
+			[ENV_ACCESS_FILE]: this.accessFile,
+			[ENV_VAULT_PATH]: paths.vault,
+		};
+	}
+
+	/** The agents this vault should have right now, by label. */
+	private buildAgents(): Map<string, DesiredAgent> {
+		const agents = new Map<string, DesiredAgent>();
+		if (this.paths === null) return agents;
 		const paths = this.paths;
 		const byName = new Map(this.scripts.map((script) => [script.fileName, script]));
 		const rules = this.ignoreRules();
 
-		const entries: ManagedEntry[] = [];
 		for (const job of this.plugin.settings.jobs) {
 			const script = byName.get(job.fileName);
 			const ignored = script === undefined && rules.ignoresPath(job.fileName);
 			if (!isSchedulable(job, script, ignored)) continue;
-			const validation = validateCronExpression(job.schedule);
-			if (!validation.ok) continue;
 
-			const command = [
-				shellSingleQuote(paths.runner),
-				shellSingleQuote(job.id),
-				shellSingleQuote(getScriptPath(paths, job.fileName)),
-				"> /dev/null 2>&1",
-			].join(" ");
+			const label = agentLabel(this.key, job.id);
+			const options = {
+				label,
+				program: this.helper.executable,
+				environment: {
+					...this.helperEnvironment(paths),
+					[ENV_JOB_ID]: job.id,
+					[ENV_JOB_SCRIPT]: getScriptPath(paths, job.fileName),
+				},
+				intervals: toCalendarIntervals(job.schedule),
+				background: this.plugin.settings.backgroundPriority,
+			};
+			const runAtLoad = job.schedule.kind === "login" || job.runAtLogin;
 
-			entries.push({
-				jobId: job.id,
-				jobName: job.name,
-				schedule: validation.normalized,
-				command,
-			});
+			try {
+				agents.set(label, {
+					jobId: job.id,
+					plist: buildAgentPlist({ ...options, runAtLoad }),
+					loadPlist: buildAgentPlist({ ...options, runAtLoad: false }),
+				});
+			} catch {
+				// A path that cannot be written to a property list. The job's
+				// own diagnostics cover a filename; a vault path like that is
+				// reported when the runner is written.
+			}
 		}
-		return entries;
+		return agents;
 	}
 
 	/**
-	 * Only the fields cron actually reads take part in the signature, so
-	 * renaming a job or typing a half-finished schedule never triggers a write.
+	 * A sync reads the folder, compares and then changes it, so two overlapping
+	 * ones could each undo what the other did. Every change goes through here.
 	 */
-	private signature(entries: readonly ManagedEntry[]): string {
-		return JSON.stringify(entries.map((e) => [e.jobId, e.schedule, e.command]));
-	}
-
-	/**
-	 * `crontab -` replaces the whole file, so two overlapping read/modify/write
-	 * cycles can drop each other's changes. Every cycle goes through here.
-	 */
-	private enqueueCrontabWork<T>(work: () => Promise<T>): Promise<T> {
-		const result = this.crontabQueue.then(work, work);
-		this.crontabQueue = result.catch(() => undefined);
+	private enqueueAgentWork<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.agentQueue.then(work, work);
+		this.agentQueue = result.catch(() => undefined);
 		return result;
 	}
 
-	syncCrontab(options: { force?: boolean } = {}): Promise<void> {
-		return this.enqueueCrontabWork(() => this.performCrontabSync(options));
+	syncAgents(options: { force?: boolean } = {}): Promise<void> {
+		return this.enqueueAgentWork(() => this.performAgentSync(options));
 	}
 
-	private async performCrontabSync(options: { force?: boolean }): Promise<void> {
-		if (this.paths === null || this.crontabBin === null) return;
+	private async performAgentSync(options: { force?: boolean }): Promise<void> {
+		if (this.paths === null || !this.helperReady || this.disposed) return;
 
-		const entries = this.buildEntries();
-		const signature = this.signature(entries);
+		const desired = this.buildAgents();
+		// The whole file takes part, so anything launchd would read differently
+		// triggers a sync, and a rename or a reorder, which it never sees, does
+		// not.
+		const signature = JSON.stringify([...desired].map(([label, agent]) => [label, agent.plist]));
 		if (!options.force && signature === this.lastSignature) return;
 
-		let current;
+		let existing: string[];
 		try {
-			current = await readCrontab(this.crontabBin);
-			this.crontabError = null;
+			await fs.mkdir(this.agentsDir, { recursive: true });
+			existing = await listAgentLabels(this.agentsDir, vaultLabelPrefix(this.key));
+			this.launchdError = null;
 		} catch (error) {
-			this.crontabError = error instanceof CrontabCommandError ? error.stderr.trim() : message(error);
+			this.launchdError = message(error);
 			this.notify();
 			return;
 		}
 
-		let next: string;
-		try {
-			next = spliceManagedBlock(current.text, entries.length === 0 ? null : buildManagedBlock(entries));
-			this.blockError = null;
-		} catch (error) {
-			if (error instanceof MalformedManagedBlockError) {
-				this.blockError = error.message;
-				new Notice(error.message);
-				this.notify();
-				return;
+		for (const label of existing) {
+			if (desired.has(label)) continue;
+			try {
+				await removeAgent(this.agentsDir, this.domain, label);
+			} catch (error) {
+				new Notice(`A job could not be unloaded: ${message(error)}`);
 			}
-			throw error;
 		}
 
-		if (next === current.text) {
-			this.lastSignature = signature;
-			this.notify();
-			return;
-		}
-
-		try {
-			await writeCrontab(this.crontabBin, next, current.existed);
-		} catch (error) {
-			this.crontabError = error instanceof CrontabCommandError ? error.stderr.trim() : message(error);
-			new Notice(message(error));
-			this.notify();
-			return;
-		}
-
-		// crontab - replaces the whole file, so a concurrent `crontab -e`
-		// session can silently drop what we just wrote. Read it back.
-		try {
-			const verified = await readCrontab(this.crontabBin);
-			if (verified.text !== next) {
-				new Notice(
-					"The crontab changed while it was being written. Your jobs may not be scheduled."
-				);
+		const errors = new Map<string, string>();
+		for (const [label, agent] of desired) {
+			if (this.disposed) return;
+			try {
+				await installAgent(this.agentsDir, this.domain, label, agent);
+			} catch (error) {
+				errors.set(agent.jobId, message(error));
 			}
-		} catch {
-			// Verification is best-effort; the write itself reported success.
 		}
 
+		const newFailures = [...errors.keys()].filter((id) => !this.agentErrors.has(id));
+		if (newFailures.length === 1) {
+			const name = this.findJob(newFailures[0])?.name ?? "A job";
+			new Notice(`${name} could not be scheduled. See its row in the settings.`);
+		} else if (newFailures.length > 1) {
+			new Notice(`${newFailures.length} jobs could not be scheduled. See the settings.`);
+		}
+
+		this.agentErrors = errors;
 		this.lastSignature = signature;
 		this.notify();
+
+		// Asked here, while the user is at the keyboard having just turned a job
+		// on, rather than left to the job's first run in the middle of the
+		// night, which would sit waiting on a question nobody is there to
+		// answer.
+		if (desired.size > errors.size && this.access?.state !== "ok") void this.checkAccess();
 	}
 
 	async removeAllManagedJobs(): Promise<void> {
-		const bin = this.crontabBin;
-		if (bin === null) return;
+		if (this.paths === null) return;
 
 		// Disable first. Leaving the jobs enabled would have the next sync — a
-		// rename, a settings change, a new script — rebuild the whole block.
+		// rename, a settings change, a new script — load them all again.
 		const jobs = this.plugin.settings.jobs;
 		if (jobs.some((job) => job.enabled)) {
 			this.plugin.settings.jobs = jobs.map((job) => ({ ...job, enabled: false }));
 			await this.persistSettings();
 		}
 
-		await this.enqueueCrontabWork(async () => {
+		await this.enqueueAgentWork(async () => {
 			try {
-				const current = await readCrontab(bin);
-				const next = spliceManagedBlock(current.text, null);
-				if (next !== current.text) await writeCrontab(bin, next, current.existed);
+				const labels = await listAgentLabels(this.agentsDir, vaultLabelPrefix(this.key));
+				for (const label of labels) await removeAgent(this.agentsDir, this.domain, label);
 				this.lastSignature = null;
-				this.blockError = null;
-				new Notice("Removed this plugin's block from your crontab, and turned every job off.");
+				this.agentErrors = new Map();
+				new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
 			} catch (error) {
 				new Notice(message(error));
 			}
 		});
 		this.notify();
+	}
+
+	/**
+	 * Removes agents left behind by a vault that no longer exists.
+	 *
+	 * A vault's agents are named after its path, so moving or deleting the
+	 * vault while the plugin is not running to tidy up leaves them loaded,
+	 * firing at a runner that is not there. Only a path that is definitely gone
+	 * counts: a vault this process merely cannot see into is left alone. A
+	 * vault on a drive that is unplugged looks the same as a deleted one, and
+	 * gets its agents back the next time it is opened.
+	 */
+	private async removeOrphanedAgents(): Promise<void> {
+		await this.enqueueAgentWork(async () => {
+			if (this.disposed) return;
+			try {
+				const labels = await listAgentLabels(this.agentsDir, `${LABEL_PREFIX}.`);
+				for (const label of labels) {
+					const parsed = parseAgentLabel(label);
+					if (parsed === null || parsed.vaultKey === this.key) continue;
+					const vault = await readAgentEnvironment(this.agentsDir, label, ENV_VAULT_PATH);
+					if (vault === null || vault === "") continue;
+					if (!(await isGone(vault))) continue;
+					await removeAgent(this.agentsDir, this.domain, label);
+				}
+			} catch {
+				// Housekeeping for other vaults: never worth interrupting this one.
+			}
+		});
+	}
+
+	// --- folder access -----------------------------------------------------
+
+	private async readAccess(): Promise<void> {
+		if (this.paths === null) return;
+		this.access = await readAccessState(this.accessFile);
+	}
+
+	/**
+	 * Asks macOS, through launchd and the helper app, whether a scheduled run
+	 * can reach this vault.
+	 *
+	 * It has to take that route to mean anything. macOS decides by who started
+	 * the process, so the same question asked from here would be answered for
+	 * Obsidian, which can plainly reach its own vault. A throwaway agent that
+	 * runs once is the smallest thing that asks it as a scheduled job would.
+	 *
+	 * The first time, in a guarded folder, macOS shows its prompt, and the
+	 * check waits on the user's answer.
+	 */
+	async checkAccess(options: { announce?: boolean } = {}): Promise<void> {
+		if (this.paths === null || !this.helperReady || this.checkingAccess || this.disposed) return;
+		const paths = this.paths;
+		this.checkingAccess = true;
+
+		const label = agentLabel(this.key, "access-check");
+		const plistPath = path.join(this.helper.accessDir, `${this.key}.plist`);
+		const startedAt = Math.floor(Date.now() / 1000);
+		let answered = false;
+
+		try {
+			// Kept out of LaunchAgents: this one must not come back at login.
+			await fs.writeFile(
+				plistPath,
+				buildAgentPlist({
+					label,
+					program: this.helper.executable,
+					environment: this.helperEnvironment(paths),
+					intervals: [],
+					runAtLoad: true,
+					background: false,
+				})
+			);
+			await bootout(this.domain, label);
+			await bootstrap(this.domain, plistPath);
+
+			const deadline = Date.now() + ACCESS_CHECK_WAIT_MS;
+			while (Date.now() < deadline && !this.disposed) {
+				await pause(1_000);
+				const state = await readAccessState(this.accessFile);
+				if (state !== null && state.at >= startedAt) {
+					answered = true;
+					break;
+				}
+			}
+			// Left loaded when the user has not answered yet: unloading it would
+			// take macOS's prompt down with it. The regular poll picks the
+			// answer up, and the next check clears this one out.
+			if (answered) await bootout(this.domain, label).catch(() => undefined);
+		} catch (error) {
+			if (options.announce) new Notice(`Could not check folder access: ${message(error)}`);
+		} finally {
+			this.checkingAccess = false;
+		}
+
+		await this.readAccess();
+		this.notify();
+
+		if (!options.announce) return;
+		if (!answered) {
+			new Notice("Still waiting on macOS. If it is showing a prompt, answer it.");
+		} else if (this.access?.state === "ok") {
+			new Notice("Scheduled jobs can reach this vault.");
+		} else {
+			new Notice("macOS is blocking scheduled jobs from reaching this vault. See the settings.");
+		}
 	}
 
 	// --- helpers -----------------------------------------------------------
@@ -686,7 +869,7 @@ export class CronService {
 		);
 	}
 
-	private findJob(id: string): CronJob | undefined {
+	private findJob(id: string): Job | undefined {
 		return this.plugin.settings.jobs.find((job) => job.id === id);
 	}
 
@@ -728,4 +911,18 @@ function randomSuffix(): string {
 
 function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function pause(ms: number): Promise<void> {
+	return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** True only when the path is known not to exist, never when it merely cannot be read. */
+async function isGone(target: string): Promise<boolean> {
+	try {
+		await fs.stat(target);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT";
+	}
 }

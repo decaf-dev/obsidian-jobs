@@ -4,11 +4,11 @@
  * Two lists, both edited as comma-separated text in the settings tab. An entry
  * with no slash matches by name at any depth, so `lib` covers `lib/` and
  * `backup/lib/` alike; an entry with a slash has to match the whole path from
- * the cron folder, so `archive/2024` leaves `archive/2025` alone.
+ * the jobs folder, so `archive/2024` leaves `archive/2025` alone.
  */
 
 export interface IgnoreRules {
-	/** `relativePath` is `/`-separated and relative to the cron folder. */
+	/** `relativePath` is `/`-separated and relative to the jobs folder. */
 	ignoresFolder(relativePath: string): boolean;
 	ignoresFile(relativePath: string): boolean;
 	/**
@@ -25,7 +25,7 @@ export interface IgnoreRules {
  * for one that cannot mean anything.
  *
  * `..` is rejected rather than resolved. Nothing here builds a path — the
- * scanner only ever compares — but an entry that reads as "escape the cron
+ * scanner only ever compares — but an entry that reads as "escape the jobs
  * folder" is a mistake worth refusing rather than quietly matching nothing.
  */
 export function normalizeIgnoreEntry(entry: string): string | null {
@@ -59,10 +59,10 @@ export function hasParentSegment(raw: string): boolean {
 }
 
 /**
- * Matching is case-insensitive. macOS filenames are case-insensitive anyway,
- * and on Linux an entry that differs only in case is far more likely to be a
- * typo than a deliberate second folder — silently matching nothing would be
- * the worse of the two failures.
+ * Matching is case-insensitive, as macOS filenames are by default. On a
+ * case-sensitive volume an entry that differs only in case is far more likely
+ * to be a typo than a deliberate second folder, and silently matching nothing
+ * would be the worse of the two failures.
  */
 function matcher(entries: readonly string[]): (relativePath: string) => boolean {
 	const exact = new Set<string>();

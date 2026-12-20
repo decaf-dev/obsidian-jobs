@@ -3,26 +3,27 @@ import type { App, Setting, SettingDefinitionItem } from "obsidian";
 import { mount, unmount } from "svelte";
 import JobList from "../svelte/JobList.svelte";
 import PathList from "../svelte/PathList.svelte";
-import type CronPlugin from "../main";
+import type JobsPlugin from "../main";
 import { hasParentSegment, parseIgnoreList } from "./ignore-rules";
 import { createJobStore } from "../svelte/store.svelte";
-import { fileUrl, getCronPaths } from "./vault-paths";
+import { fileUrl, getJobPaths } from "./vault-paths";
 
 /** Keys handled by getControlValue / setControlValue below. */
 type ControlKey =
 	| "loginShellOverride"
 	| "extraPath"
 	| "logMaxBytes"
+	| "backgroundPriority"
 	| "ignoredFolders"
 	| "ignoredFiles";
 
-export class CronSettingTab extends PluginSettingTab {
+export class JobsSettingTab extends PluginSettingTab {
 	/** One subscription shared by every component this tab mounts. */
 	private store: ReturnType<typeof createJobStore> | null = null;
 
 	constructor(
 		app: App,
-		private readonly plugin: CronPlugin
+		private readonly plugin: JobsPlugin
 	) {
 		super(app, plugin);
 	}
@@ -51,6 +52,8 @@ export class CronSettingTab extends PluginSettingTab {
 				return settings.extraPath.join(":");
 			case "logMaxBytes":
 				return Math.round(settings.logMaxBytes / 1024);
+			case "backgroundPriority":
+				return settings.backgroundPriority;
 			case "ignoredFolders":
 				return settings.ignoredFolders.join(", ");
 			case "ignoredFiles":
@@ -79,6 +82,9 @@ export class CronSettingTab extends PluginSettingTab {
 			case "logMaxBytes":
 				await service.updateSettings({ logMaxBytes: Math.max(1, Number(value)) * 1024 });
 				return;
+			case "backgroundPriority":
+				await service.updateSettings({ backgroundPriority: value === true });
+				return;
 			case "ignoredFolders":
 				await service.updateSettings({ ignoredFolders: parseIgnoreList(String(value)) });
 				return;
@@ -89,7 +95,7 @@ export class CronSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * The cron folder, derived from the app rather than read off the service.
+	 * The jobs folder, derived from the app rather than read off the service.
 	 *
 	 * The service only has paths once `initialize` has run, and that is deferred
 	 * to `onLayoutReady` — later than the settings tab is registered, and later
@@ -101,9 +107,9 @@ export class CronSettingTab extends PluginSettingTab {
 	 * and independent of start-up order. A throw still means what it always
 	 * meant: the vault is not on the local file system.
 	 */
-	private cronFolder(): string | null {
+	private jobsFolder(): string | null {
 		try {
-			return getCronPaths(this.app).folder;
+			return getJobPaths(this.app).folder;
 		} catch {
 			return null;
 		}
@@ -111,7 +117,7 @@ export class CronSettingTab extends PluginSettingTab {
 
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const service = this.plugin.service;
-		const cronFolder = this.cronFolder();
+		const jobsFolder = this.jobsFolder();
 
 		return [
 			{
@@ -120,11 +126,11 @@ export class CronSettingTab extends PluginSettingTab {
 				// The cards carry their own borders, so the group's panel is
 				// stripped back to nothing in JobList's stylesheet. The class is
 				// the only handle it has on this group.
-				cls: "cron-scripts-group",
+				cls: "jobs-scripts-group",
 				items: [
 					{
 						name: "Scripts",
-						desc: "Every shell script in the cron folder, with the schedule it runs on.",
+						desc: "Every shell script in the jobs folder, with the schedule it runs on.",
 						searchable: false,
 						render: (setting: Setting) => mountInto(setting, JobList, { service, store: this.getStore() }),
 					},
@@ -135,7 +141,7 @@ export class CronSettingTab extends PluginSettingTab {
 				heading: "Scanning",
 				items: [
 					{
-						name: "Rescan cron folder",
+						name: "Rescan jobs folder",
 						desc: "Picks up scripts added, renamed or removed outside Obsidian.",
 						render: (setting: Setting) => {
 							setting.addButton((button) =>
@@ -147,7 +153,7 @@ export class CronSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Ignored folders",
-						desc: "Comma-separated folders inside the cron folder that are not scanned. A name on its own, like lib, skips every folder called that at any depth. A path, like archive/2024, skips only that one.",
+						desc: "Comma-separated folders inside the jobs folder that are not scanned. A name on its own, like lib, skips every folder called that at any depth. A path, like archive/2024, skips only that one.",
 						control: {
 							type: "text",
 							key: "ignoredFolders" satisfies ControlKey,
@@ -182,7 +188,7 @@ export class CronSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Extra PATH entries",
-						desc: "Colon-separated directories prepended to PATH. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to cron.",
+						desc: "Colon-separated directories prepended to PATH. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a scheduled job.",
 						control: {
 							type: "text",
 							key: "extraPath" satisfies ControlKey,
@@ -205,6 +211,15 @@ export class CronSettingTab extends PluginSettingTab {
 							defaultValue: 1024,
 						},
 					},
+					{
+						name: "Run at background priority",
+						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected.",
+						control: {
+							type: "toggle",
+							key: "backgroundPriority" satisfies ControlKey,
+							defaultValue: false,
+						},
+					},
 				],
 			},
 			{
@@ -212,22 +227,34 @@ export class CronSettingTab extends PluginSettingTab {
 				heading: "Maintenance",
 				items: [
 					{
-						name: "Open cron folder",
-						desc: cronFolder ?? "Unavailable for this vault.",
+						name: "Open jobs folder",
+						desc: jobsFolder ?? "Unavailable for this vault.",
 						render: (setting: Setting) => {
 							setting.addButton((button) =>
 								button
 									.setButtonText("Open folder")
-									.setDisabled(cronFolder === null)
+									.setDisabled(jobsFolder === null)
 									.onClick(() => {
-										if (cronFolder !== null) window.open(fileUrl(cronFolder));
+										if (jobsFolder !== null) window.open(fileUrl(jobsFolder));
 									})
 							);
 						},
 					},
 					{
+						name: "Check folder access",
+						desc: "Asks macOS whether a scheduled job can reach this vault. In a guarded folder such as Desktop or Documents, macOS shows a prompt for Obsidian Jobs the first time.",
+						render: (setting: Setting) => {
+							setting.addButton((button) =>
+								button
+									.setButtonText("Check access")
+									.setDisabled(jobsFolder === null)
+									.onClick(() => void service.checkAccess({ announce: true }))
+							);
+						},
+					},
+					{
 						name: "Remove all managed jobs",
-						desc: "Turns every job off and clears this plugin's block from your crontab. Your own cron jobs are left untouched.",
+						desc: "Turns every job off, then unloads this vault's jobs from launchd and deletes their files from LaunchAgents. Nothing else in that folder is touched.",
 						render: (setting: Setting) => {
 							setting.addButton((button) =>
 								button
@@ -245,7 +272,7 @@ export class CronSettingTab extends PluginSettingTab {
 
 /**
  * The scan only ever compares these entries against paths it already found, so
- * a `..` cannot reach outside the cron folder. It is still refused rather than
+ * a `..` cannot reach outside the jobs folder. It is still refused rather than
  * quietly dropped, because an entry written that way means something the
  * setting cannot do.
  */
@@ -266,7 +293,7 @@ function mountInto<Props extends Record<string, unknown>>(
 	props: Props
 ): () => void {
 	setting.settingEl.empty();
-	setting.settingEl.addClass("cron-svelte-host");
+	setting.settingEl.addClass("jobs-svelte-host");
 	return mountAt(setting.settingEl, component, props);
 }
 

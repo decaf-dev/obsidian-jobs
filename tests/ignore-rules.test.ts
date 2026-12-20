@@ -25,7 +25,7 @@ describe("normalizeIgnoreEntry", () => {
 		expect(normalizeIgnoreEntry("/")).toBeNull();
 	});
 
-	it("rejects an entry that points above the cron folder", () => {
+	it("rejects an entry that points above the jobs folder", () => {
 		expect(normalizeIgnoreEntry("..")).toBeNull();
 		expect(normalizeIgnoreEntry("../secrets")).toBeNull();
 		expect(normalizeIgnoreEntry("archive/../..")).toBeNull();

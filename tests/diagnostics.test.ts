@@ -1,14 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { getJobDiagnostics, isSchedulable } from "../src/obsidian/diagnostics";
-import type { CronJob } from "../src/obsidian/settings";
+import type { Job } from "../src/obsidian/settings";
 import type { ScriptInfo } from "../src/obsidian/script-scanner";
 
-function job(overrides: Partial<CronJob> = {}): CronJob {
+function job(overrides: Partial<Job> = {}): Job {
 	return {
 		id: "backup-sh-k3f9d2",
 		fileName: "backup/nightly.sh",
 		name: "Backup / Nightly",
-		schedule: "0 3 * * *",
+		schedule: { kind: "daily", hour: 3, minute: 0 },
+		runAtLogin: false,
 		enabled: true,
 		missing: false,
 		...overrides,
@@ -43,10 +44,10 @@ describe("getJobDiagnostics", () => {
 		expect(diagnostics[0].message).toMatch(/not found/);
 	});
 
-	it("refuses a path that reaches outside the cron folder", () => {
+	it("refuses a path that reaches outside the jobs folder", () => {
 		for (const fileName of ["../secrets.sh", "/etc/evil.sh", "a/../../x.sh", "a\\b.sh", ""]) {
 			const diagnostics = getJobDiagnostics(job({ fileName }), script({ fileName }));
-			expect(diagnostics[0]?.message).toMatch(/not inside the cron folder/);
+			expect(diagnostics[0]?.message).toMatch(/not inside the jobs folder/);
 			expect(isSchedulable(job({ fileName }), script({ fileName }))).toBe(false);
 		}
 	});
@@ -65,6 +66,19 @@ describe("getJobDiagnostics", () => {
 		expect(getJobDiagnostics(job(), script({ hasShebang: false }))[0]).toMatchObject({
 			level: "warning",
 		});
+	});
+
+	it("refuses a schedule the picker could not have produced", () => {
+		const broken = job({ schedule: "0 3 * * *" as unknown as Job["schedule"] });
+		expect(getJobDiagnostics(broken, script())[0]).toMatchObject({ level: "error" });
+		expect(isSchedulable(broken, script())).toBe(false);
+	});
+
+	it("refuses a filename that cannot be written to a property list", () => {
+		const fileName = "bad\u0001name.sh";
+		const diagnostics = getJobDiagnostics(job({ fileName }), script({ fileName }));
+		expect(diagnostics[0]?.message).toMatch(/control character/);
+		expect(isSchedulable(job({ fileName }), script({ fileName }))).toBe(false);
 	});
 
 	it("warns about a script it could not read, and keeps it schedulable", () => {

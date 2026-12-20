@@ -16,7 +16,7 @@ describe("shellSingleQuote", () => {
 		expect(shellSingleQuote("/Users/t/Trey's Vault")).toBe("'/Users/t/Trey'\\''s Vault'");
 	});
 
-	it("rejects newlines, which cannot appear in a crontab line", () => {
+	it("rejects newlines, which are not written into the runner script", () => {
 		expect(() => shellSingleQuote("a\nb")).toThrow(UnquotableValueError);
 		expect(() => shellSingleQuote("a\rb")).toThrow(UnquotableValueError);
 	});

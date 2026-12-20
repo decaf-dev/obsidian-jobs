@@ -1,23 +1,23 @@
-# Cron Jobs
+# Jobs
 
-Schedule cron jobs on your machine from inside [Obsidian](https://obsidian.md).
+Run shell scripts on a schedule on your Mac, managed from inside [Obsidian](https://obsidian.md).
 
-Point the plugin at a folder of shell scripts and it manages the corresponding cron jobs for you, so you can create, edit, and remove schedules without leaving your vault.
+Put scripts in a folder in your vault and the plugin hands each one you enable to `launchd`, the scheduler built into macOS. Jobs keep running while Obsidian is closed.
 
 ---
 
 ## How it works
 
-Put your shell scripts in the `cron` folder inside your vault's config folder:
+Put your shell scripts in the `jobs` folder inside your vault's config folder:
 
 ```
-<your vault>/.obsidian/cron/
+<your vault>/.obsidian/jobs/
 ```
 
-The plugin picks up every `.sh` file it finds there, **including the ones in subfolders**, and lists them under **Settings > Cron Jobs**. A newly discovered script starts out **disabled**, so nothing runs until you give it a schedule and turn it on. Enabling a job writes it to your crontab; disabling it takes it back out.
+The plugin picks up every `.sh` file it finds there, **including the ones in subfolders**, and lists them under **Settings > Jobs**. A newly discovered script starts out **disabled**, so nothing runs until you choose a schedule and turn it on. Enabling a job loads it into launchd; disabling it unloads it again.
 
 ```
-<your vault>/.obsidian/cron/
+<your vault>/.obsidian/jobs/
 ├── nightly-backup.sh          ->  "Nightly backup"
 ├── backup/
 │   └── nightly-sync.sh        ->  "Backup / Nightly sync"
@@ -30,16 +30,38 @@ A nested script is named after the folders it sits in, so two scripts called `ba
 Each job has:
 
 -   a **name**, which is yours to change and is only used for display and for the command palette
--   a **schedule**, written as a standard five-field cron expression (`0 3 * * *`) or a macro (`@daily`)
+-   a **schedule**, chosen from a picker
 -   an **enable toggle**
 
-Every job also gets a **Run script: \<name\>** command in the command palette, so you can run it immediately instead of waiting for its schedule. A manual run goes through the same runner as a scheduled one, so the two behave identically.
+Every job also gets a **Run script: \<name\>** command in the command palette, so you can run it immediately instead of waiting for its schedule.
+
+### Schedules
+
+| Choice | Runs |
+| --- | --- |
+| Every few minutes | every 5, 10, 15, 20 or 30 minutes, counted from the hour: "every 15 minutes" means :00, :15, :30 and :45 |
+| Every few hours | every 1, 2, 3, 4, 6, 8 or 12 hours, on the hour, counted from midnight |
+| Every day | at a time you pick |
+| Every week | on the days you pick, at a time you pick |
+| Every month | on a day of the month, at a time you pick. A month that does not have that day is skipped |
+| Only at login | once each time you log in to your Mac, and at no other time |
+
+Any timed schedule can **also run at login**.
+
+There are no cron expressions. launchd does not have them — it takes a list of exact times — and the picker's choices are the ones that turn into a short, predictable list.
+
+Two things differ from cron, both for the better:
+
+-   **A run missed while the Mac was asleep happens when it wakes.** Several missed runs of the same job are folded into one. A run missed while the Mac was switched off is not made up.
+-   **A job never overlaps itself.** If a run comes due while the previous one is still going, it is skipped.
+
+Changing a job's schedule reloads it in launchd, which stops a run of that job that is in progress.
 
 ### Ordering the list
 
 Jobs are listed in the order you put them in. Drag a job by the handle on the left of its card, or focus the handle and use the arrow keys, and the list stays that way — the order lives in the plugin's `data.json` and comes back the next time you open Obsidian. A newly discovered script is added at the **bottom**, so an arrangement you have already made never shifts underneath you.
 
-The order is cosmetic as far as cron is concerned, but the plugin follows it everywhere. Moving an **enabled** job rewrites the managed block so its lines read in the same order as the settings pane; lines outside the block are still never touched. The **Run script** commands are re-registered in the new order too, though the command palette applies its own recency and fuzzy ranking on top of that.
+The **Run script** commands are re-registered in the same order, though the command palette applies its own recency and fuzzy ranking on top of that.
 
 ### Folders
 
@@ -64,27 +86,13 @@ Symlinked folders are followed, and a link pointing back at a folder above it is
 
 Matching ignores case, so `Lib` and `lib` are the same entry.
 
-Ignoring a folder that holds an **enabled** job takes that job out of your crontab and marks it as excluded. The job itself is kept, with its name and schedule, and comes back the moment you remove the entry.
+Ignoring a folder that holds an **enabled** job unloads that job and marks it as excluded. The job itself is kept, with its name and schedule, and comes back the moment you remove the entry.
 
 A folder the plugin cannot read stops the scan rather than being treated as empty — an unreadable folder and a folder whose scripts have all been deleted look the same from the outside, and acting on the second reading would silently unschedule your jobs. The error names the folder; add it to **Ignored folders** to skip past it.
 
 ### Moving a script
 
-Moving a script to another folder keeps its job — its name, its schedule, its enable state and its log — as long as the move is unambiguous: exactly one job lost that filename and exactly one new script turned up with it. If two scripts with the same filename move at once, or if you rename a script rather than move it, the old job is marked missing and the script arrives as a new, disabled job.
-
-### Your existing cron jobs are safe
-
-Everything this plugin writes lives inside a delimited block:
-
-```
-# BEGIN obsidian-cron-jobs
-...
-# END obsidian-cron-jobs
-```
-
-Lines outside that block are never touched. If the block is ever damaged — say the `# END` line gets deleted — the plugin refuses to write anything at all and tells you, rather than guessing where the block ends.
-
-To remove the block yourself at any time, use **Remove all managed jobs now** in the settings. That also turns every job off, so the block does not come back the next time something changes.
+Moving a script to another folder keeps its job — its name, its schedule, its enable state and its log — as long as the move is unambiguous: exactly one job lost that filename and exactly one new script turned up with it. If two scripts with the same filename move at once, or if you rename a script rather than move it, the old job is removed and the script arrives as a new, disabled job.
 
 ### Writing a script
 
@@ -98,10 +106,8 @@ echo "Backing up..."
 Each run gets:
 
 -   the **vault root** as its working directory
--   `OBSIDIAN_VAULT_PATH` and `OBSIDIAN_CRON_JOB_ID` in its environment
--   a log at `.obsidian/cron/logs/<job id>.log`, trimmed once it passes the size limit in settings
-
-If a scheduled run comes around while the previous one is still going, it is skipped rather than run twice.
+-   `OBSIDIAN_VAULT_PATH` and `OBSIDIAN_JOB_ID` in its environment
+-   a log at `.obsidian/jobs/logs/<job id>.log`, trimmed once it passes the size limit in settings
 
 ### PATH and your shell
 
@@ -109,29 +115,60 @@ Jobs run under your **login shell**, which reads `.zprofile` (or `.bash_profile`
 
 If something is missing, either add its directory to **Extra PATH entries** in settings or use an absolute path in your script. The settings tab shows the exact `PATH` your scheduled jobs will see.
 
-### macOS: scheduled jobs and protected folders
+---
 
-macOS blocks `cron` from reaching `~/Desktop`, `~/Documents`, `~/Downloads` and iCloud Drive, and the failure is **silent** — the job simply never does anything. The plugin warns you when your vault is in one of these folders.
+## What it puts on your Mac
 
-**The simplest fix is to keep your vault somewhere else**, such as `~/Vaults` or `~/Notes`. Those paths are not protected, so nothing needs granting and scheduled jobs work immediately.
+Three things, all outside your vault and all removable.
 
-If the vault has to stay where it is, the alternative is to grant Full Disk Access to cron:
+**One file per enabled job in `~/Library/LaunchAgents`.** This is the folder launchd reads at login, which is what brings your jobs back after a restart. Each file is named after the job:
 
-1. Open **System Settings > Privacy & Security > Full Disk Access**
-2. Click **+**, press **Cmd-Shift-G**, and enter `/usr/sbin/cron`
-3. Enable the entry
+```
+com.github.decaf-dev.obsidian-jobs.<vault>.<job id>.plist
+```
 
-Weigh that up before doing it. The grant goes to `/usr/sbin/cron` itself and is inherited by **every** job in **every** crontab, not only this plugin's, including ones added later. Full Disk Access is also wider than the folders you are trying to reach: it covers Mail, Messages, Safari data, Time Machine backups and other apps' sandboxed containers.
+`<vault>` is a short code derived from the vault's path, so two vaults never touch each other's jobs. Files in that folder that do not start with `com.github.decaf-dev.obsidian-jobs.` are never read, changed or removed.
 
-Note that using `launchd` instead does not avoid this. A LaunchAgent inherits launchd's own permissions, not those of whatever loaded it, and hits the same denial.
+**A small helper app**, at `~/Library/Application Support/Obsidian Jobs/Obsidian Jobs.app`. Every scheduled run starts through it; the next section explains why. It is built on your own Mac the first time the plugin loads, with tools that ship with macOS, and is shared by all your vaults. It has no window and does nothing when opened by hand.
 
-Running a job from the command palette works either way, because it inherits Obsidian's own permissions. So "works when I press Run now, never runs on schedule" is almost always this.
+**A record of whether scheduled jobs can reach each vault**, in `~/Library/Application Support/Obsidian Jobs/access/`.
+
+To take everything back out, use **Remove all managed jobs** in the settings, or disable the plugin. Either one unloads this vault's jobs and deletes their files. The helper app is left in place, since other vaults may be using it; delete the `Obsidian Jobs` folder in Application Support to remove it too.
+
+If you move or delete a vault, its jobs are cleaned up the next time the plugin loads in any vault.
+
+### Protected folders: Desktop, Documents, Downloads, iCloud Drive
+
+macOS guards these folders, along with removable and network drives. It decides who is asking by which program launchd started, and a job started as a plain shell is refused **without a prompt and without an error**: the shell is part of macOS, and macOS never offers to grant its own programs access. A vault in one of these folders would simply never run its jobs.
+
+That is why scheduled runs go through the helper app. macOS treats it as an app in its own right, so the first time a job needs a guarded folder you get the usual prompt:
+
+> "Obsidian Jobs" would like to access files in your Desktop folder.
+
+**Allow** it and scheduled jobs work from then on. The plugin asks this as soon as you enable your first job, rather than leaving it for the job's first run in the middle of the night.
+
+**If you choose Don't Allow**, every scheduled run is refused before it starts. The settings tab says so at the top. To change your answer, open **System Settings > Privacy & Security > Files & Folders**, switch the folder on under **Obsidian Jobs**, then use **Check folder access** in the plugin's settings.
+
+Know what you are granting:
+
+-   **It is the whole folder.** macOS grants Desktop, or Documents, as a unit. There is no way to limit it to your vault or to one folder inside it.
+-   **It covers anything started through the helper.** The helper runs whatever script it is pointed at, so the permission is not limited to this plugin's jobs. See [Security](#security).
+
+**If you would rather not grant it, keep your vault somewhere macOS does not guard**, such as `~/Vaults` or `~/Notes`. Nothing needs granting there and nothing is ever asked.
+
+**Run now** works either way, because a manual run is started by Obsidian and has Obsidian's own access. So "works when I press Run now, never runs on schedule" is almost always this, and the settings tab will be showing the reason.
+
+The same prompt appears if a script reaches into a guarded folder that the vault itself is not in — a vault in `~/Notes` with a script that copies files to `~/Documents`, for example.
+
+### Login Items
+
+macOS keeps a list of things allowed to run in the background, under **System Settings > General > Login Items & Extensions**, and may notify you when a job is first enabled. If the entry for these jobs is switched off there, launchd refuses to load them. Each affected job says so in its row; switch the entry back on and use **Rescan jobs folder**.
 
 ### Quitting versus disabling
 
-Jobs keep running when Obsidian is closed — that is the point of using system cron. Quitting the app leaves your crontab alone.
+Jobs keep running when Obsidian is closed — that is the point of handing them to launchd. Quitting the app leaves them loaded.
 
-Disabling or uninstalling the plugin removes its block from your crontab. You can turn that off with **Remove jobs when the plugin is disabled**.
+Disabling or uninstalling the plugin unloads every job this vault has and deletes its files from `~/Library/LaunchAgents`. Enable it again and the jobs you had turned on are loaded again.
 
 ---
 
@@ -139,24 +176,24 @@ Disabling or uninstalling the plugin removes its block from your crontab. You ca
 
 Your scripts run with your full user privileges, exactly as if you had typed them into a terminal. A few things follow from that.
 
-**New scripts never run on their own.** A script the plugin discovers is added **disabled**, with no schedule in your crontab, until you turn it on yourself.
+**New scripts never run on their own.** A script the plugin discovers is added **disabled**, and is not handed to launchd until you turn it on yourself.
 
-**A vault that syncs is a code delivery channel.** If you use Obsidian Sync, iCloud, Dropbox or git, then whatever can write to your vault can put a script in `.obsidian/cron` **or in any folder inside it**. It will not run until you enable it, but two cases deserve care:
+**A vault that syncs is a code delivery channel.** If you use Obsidian Sync, iCloud, Dropbox or git, then whatever can write to your vault can put a script in `.obsidian/jobs` **or in any folder inside it**. It will not run until you enable it, but two cases deserve care:
 
 -   changing the **contents** of a script that is already enabled changes what runs, with no further confirmation
--   `.obsidian/plugins/cron/data.json` holds the enabled flags, so editing that file directly can schedule a job
+-   `.obsidian/plugins/jobs/data.json` holds the enabled flags, so editing that file directly can schedule a job. On a vault shared between Macs, enabling a job on one enables it on the others once the file syncs
 
-Treat `.obsidian/cron` and everything under it as trusted code, the same way you would treat anything else you run on a schedule. A symlinked folder inside it extends that trust to wherever the link points, which may be outside the vault entirely.
+Treat `.obsidian/jobs` and everything under it as trusted code, the same way you would treat anything else you run on a schedule. A symlinked folder inside it extends that trust to wherever the link points, which may be outside the vault entirely.
 
-**The ignore lists are convenience, not a boundary.** They keep scripts out of the job list and out of your crontab. They are not a sandbox, and they do nothing about a script you run some other way.
+**Folder access granted to the helper app is not limited to this plugin.** The helper runs the script it is told to run, and any program running as you can tell it to. Granting it your Desktop folder therefore means that anything already running on your Mac under your account could read that folder by going through it. That is the same exposure as granting the folder to a terminal app, and narrower than the Full Disk Access people often give `cron` — but it is real, and keeping the vault outside the guarded folders avoids it entirely.
 
-**Only jobs you enable reach your crontab**, inside a delimited block, and your own cron jobs are never modified.
+**The ignore lists are convenience, not a boundary.** They keep scripts out of the job list and out of launchd. They are not a sandbox, and they do nothing about a script you run some other way.
 
 ---
 
 ## Platform support
 
-macOS and Linux only. Windows is not supported, as it has no `cron`.
+**macOS only.** Jobs are scheduled through launchd, which does not exist on Windows or Linux. The plugin loads there, and says so.
 
 This is a desktop plugin. It does not run on Obsidian mobile.
 
@@ -194,15 +231,15 @@ node --version
 
     For a one-off production build, run `bun run build`.
 
-   Run the test suite with `bun test`. It covers the crontab splicing, the cron expression validator, the folder scan and its ignore rules, job reconciliation, per-job diagnostics, and the generated runner script end to end.
+   Run the test suite with `bun test`. It covers the schedule model, the launchd property lists, the helper app and its launch script, the settings loader, the folder scan and its ignore rules, job reconciliation, per-job diagnostics, and the generated runner script end to end. On macOS a few of the tests build a throwaway copy of the helper app in a temp folder; nothing is loaded into launchd.
 
 3. Link `dist/` into your vault so Obsidian can load the plugin. The folder name must match the `id` in `manifest.json`:
 
     ```bash
-    ln -s ~/Desktop/public-repos/obsidian-cron-jobs/dist ~/Desktop/obsidian-development/.obsidian/plugins/cron-jobs
+    ln -s ~/Desktop/public-repos/obsidian-jobs/dist ~/Desktop/obsidian-development/.obsidian/plugins/jobs
     ```
 
-4. Open Obsidian, go to **Community plugins**, and enable Cron Jobs
+4. Open Obsidian, go to **Community plugins**, and enable Jobs
 
 ### Reloading after each build
 

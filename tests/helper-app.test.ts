@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { run } from "../src/obsidian/exec";
+import {
+	ENV_ACCESS_FILE,
+	ENV_JOB_ID,
+	ENV_JOB_SCRIPT,
+	ENV_RUNNER,
+	HELPER_BUNDLE_ID,
+	accessFilePath,
+	buildAppleScript,
+	buildLaunchScript,
+	ensureHelperApp,
+	getHelperPaths,
+	parseAccessState,
+	readAccessState,
+} from "../src/obsidian/helper-app";
+
+let dir: string;
+
+beforeEach(async () => {
+	dir = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-jobs-helper-"));
+});
+
+afterEach(async () => {
+	await fs.rm(dir, { recursive: true, force: true });
+});
+
+describe("getHelperPaths", () => {
+	it("keeps everything under Application Support, outside any vault", () => {
+		const paths = getHelperPaths("/Users/me");
+		expect(paths.root).toBe("/Users/me/Library/Application Support/Obsidian Jobs");
+		expect(paths.executable).toBe(`${paths.app}/Contents/MacOS/applet`);
+		expect(paths.launchScript.startsWith(`${paths.app}/`)).toBe(true);
+		expect(accessFilePath(paths, "0a1b2c3d")).toBe(`${paths.root}/access/0a1b2c3d`);
+	});
+});
+
+describe("buildAppleScript", () => {
+	it("hands no path to AppleScript, only the script beside it", () => {
+		const source = buildAppleScript();
+		expect(source).toContain('path to resource "launch.sh"');
+		expect(source).not.toContain("OBSIDIAN");
+	});
+});
+
+describe("parseAccessState", () => {
+	it("reads what the launch script writes", () => {
+		expect(parseAccessState("ok 1797777417\n")).toEqual({ state: "ok", at: 1797777417 });
+		expect(parseAccessState("blocked 1797777419")).toEqual({ state: "blocked", at: 1797777419 });
+	});
+
+	it("treats anything else as no answer", () => {
+		for (const raw of ["", "ok", "maybe 12", "ok soon", "\n"]) expect(parseAccessState(raw)).toBeNull();
+	});
+});
+
+// The launch script is plain sh, so it is run for real here rather than read.
+describe("the launch script", () => {
+	let launch: string;
+	let vault: string;
+	let runner: string;
+	let accessFile: string;
+
+	beforeEach(async () => {
+		launch = path.join(dir, "launch.sh");
+		vault = path.join(dir, "väult with 'quotes' ✨");
+		runner = path.join(vault, "_runner.sh");
+		accessFile = path.join(dir, "access");
+		await fs.mkdir(vault);
+		await fs.writeFile(launch, buildLaunchScript(), { mode: 0o755 });
+		// Stands in for the real runner: records what it was given.
+		await fs.writeFile(
+			runner,
+			[
+				"#!/bin/sh",
+				'printf "%s|%s|%s|%s\\n" "$1" "$2" "${OBSIDIAN_JOBS_RUNNER:-unset}" "${OBSIDIAN_JOB_ID:-unset}" > "$(dirname "$0")/ran.txt"',
+				"exit 3",
+				"",
+			].join("\n")
+		);
+	});
+
+	function launchWith(env: Record<string, string>) {
+		return run("/bin/sh", [launch], { env: { PATH: "/usr/bin:/bin", ...env } });
+	}
+
+	it("starts the runner with the job's id and script, and records that it got through", async () => {
+		const script = path.join(vault, "nightly backup.sh");
+		const result = await launchWith({
+			[ENV_RUNNER]: runner,
+			[ENV_ACCESS_FILE]: accessFile,
+			[ENV_JOB_ID]: "backup-sh-k3f9d2",
+			[ENV_JOB_SCRIPT]: script,
+		});
+
+		// The runner's own exit code comes through untouched.
+		expect(result.code).toBe(3);
+		// Its own variables are not passed on, so a scheduled run and a manual
+		// one see the same environment.
+		expect(await fs.readFile(path.join(vault, "ran.txt"), "utf8")).toBe(
+			`backup-sh-k3f9d2|${script}|unset|unset\n`
+		);
+		expect((await readAccessState(accessFile))?.state).toBe("ok");
+	});
+
+	it("records a runner it cannot read as blocked, and runs nothing", async () => {
+		const result = await launchWith({
+			[ENV_RUNNER]: path.join(dir, "nowhere", "_runner.sh"),
+			[ENV_ACCESS_FILE]: accessFile,
+			[ENV_JOB_ID]: "backup-sh-k3f9d2",
+			[ENV_JOB_SCRIPT]: path.join(vault, "x.sh"),
+		});
+		expect(result.code).toBe(0);
+		expect((await readAccessState(accessFile))?.state).toBe("blocked");
+	});
+
+	it("only checks access when there is no job id", async () => {
+		const result = await launchWith({ [ENV_RUNNER]: runner, [ENV_ACCESS_FILE]: accessFile });
+		expect(result.code).toBe(0);
+		expect((await readAccessState(accessFile))?.state).toBe("ok");
+		const ran = await fs.access(path.join(vault, "ran.txt")).then(
+			() => true,
+			() => false
+		);
+		expect(ran).toBe(false);
+	});
+
+	it("does nothing at all when opened by hand", async () => {
+		const result = await launchWith({});
+		expect(result.code).toBe(0);
+		expect(await readAccessState(accessFile)).toBeNull();
+	});
+
+	it("replaces an earlier answer rather than appending to it", async () => {
+		await fs.writeFile(accessFile, "blocked 1\n");
+		await launchWith({ [ENV_RUNNER]: runner, [ENV_ACCESS_FILE]: accessFile });
+		expect((await fs.readFile(accessFile, "utf8")).trim().split("\n")).toHaveLength(1);
+		expect((await readAccessState(accessFile))?.state).toBe("ok");
+	});
+});
+
+// Builds a real app, with the tools that ship with macOS, in a throwaway home
+// folder. Nothing is launched and nothing outside the temp folder is touched.
+describe.skipIf(process.platform !== "darwin")("ensureHelperApp", () => {
+	async function identity(app: string): Promise<string> {
+		const result = await run("/usr/bin/codesign", ["-d", "-vvv", app]);
+		const hash = /^CDHash=(\w+)$/m.exec(result.stderr);
+		if (hash === null) throw new Error(`no CDHash in: ${result.stderr}`);
+		return hash[1];
+	}
+
+	it("builds a signed app that macOS will treat as its own program", async () => {
+		const paths = getHelperPaths(dir);
+		await ensureHelperApp(paths);
+
+		expect((await run("/usr/bin/codesign", ["--verify", paths.app])).code).toBe(0);
+		expect(await fs.readFile(paths.launchScript, "utf8")).toBe(buildLaunchScript());
+		expect((await fs.stat(paths.executable)).mode & 0o111).not.toBe(0);
+
+		const info = path.join(paths.app, "Contents", "Info.plist");
+		const read = async (key: string) =>
+			(await run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", info])).stdout.trim();
+		expect(await read("CFBundleIdentifier")).toBe(HELPER_BUNDLE_ID);
+		expect(await read("LSUIElement")).toBe("true");
+
+		// No build leftovers beside the app.
+		expect((await fs.readdir(paths.root)).sort()).toEqual(["Obsidian Jobs.app", "access"]);
+	});
+
+	it("leaves an app that is already right alone, so macOS keeps its access", async () => {
+		const paths = getHelperPaths(dir);
+		await ensureHelperApp(paths);
+		const before = await identity(paths.app);
+		await ensureHelperApp(paths);
+		expect(await identity(paths.app)).toBe(before);
+	});
+
+	it("survives two builds racing for the same place", async () => {
+		const paths = getHelperPaths(dir);
+		await Promise.all([ensureHelperApp(paths), ensureHelperApp(paths), ensureHelperApp(paths)]);
+
+		expect((await run("/usr/bin/codesign", ["--verify", paths.app])).code).toBe(0);
+		expect((await fs.readdir(paths.root)).sort()).toEqual(["Obsidian Jobs.app", "access"]);
+	});
+
+	it("rebuilds an app that has been tampered with", async () => {
+		const paths = getHelperPaths(dir);
+		await ensureHelperApp(paths);
+		await fs.appendFile(paths.launchScript, "\necho injected\n");
+
+		await ensureHelperApp(paths);
+		expect(await fs.readFile(paths.launchScript, "utf8")).toBe(buildLaunchScript());
+		expect((await run("/usr/bin/codesign", ["--verify", paths.app])).code).toBe(0);
+	});
+});

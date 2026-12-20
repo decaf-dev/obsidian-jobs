@@ -1,11 +1,11 @@
 <script lang="ts">
-	import type { CronService, JobView } from "../obsidian/cron-service";
-	import ScheduleInput from "./ScheduleInput.svelte";
+	import type { JobService, JobView } from "../obsidian/job-service";
+	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
 
 	interface Props {
 		view: JobView;
-		service: CronService;
+		service: JobService;
 		blocked: boolean;
 		index: number;
 		count: number;
@@ -31,8 +31,8 @@
 
 	const job = $derived(view.job);
 	// Job ids are slug-safe, so they make usable element ids.
-	const nameId = $derived(`cron-name-${job.id}`);
-	const scheduleId = $derived(`cron-schedule-${job.id}`);
+	const nameId = $derived(`jobs-name-${job.id}`);
+	const scheduleId = $derived(`jobs-schedule-${job.id}`);
 	const errors = $derived(view.diagnostics.filter((d) => d.level === "error"));
 	const warnings = $derived(view.diagnostics.filter((d) => d.level === "warning"));
 	const canEnable = $derived(!blocked && errors.length === 0);
@@ -73,10 +73,10 @@
 	}
 </script>
 
-<div bind:this={card} class="cron-job" class:cron-job-dragging={dragging}>
+<div bind:this={card} class="jobs-job" class:jobs-job-dragging={dragging}>
 	<button
 		type="button"
-		class="cron-grip"
+		class="jobs-grip"
 		draggable="true"
 		aria-label="Reorder {job.name}, {index + 1} of {count}"
 		title="Drag to reorder, or use the arrow keys"
@@ -102,36 +102,38 @@
 		</svg>
 	</button>
 
-	<div class="cron-job-body">
-		<div class="cron-job-fields">
-			<div class="cron-field">
-				<label class="cron-field-label" for={nameId}>Name</label>
+	<div class="jobs-job-body">
+		<div class="jobs-job-fields">
+			<div class="jobs-field">
+				<label class="jobs-field-label" for={nameId}>Name</label>
 				<input
 					id={nameId}
 					type="text"
-					class="cron-job-name"
+					class="jobs-job-name"
 					value={job.name}
 					onblur={onRename}
 					onkeydown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
 				/>
-				<span class="cron-field-note">{job.fileName}</span>
+				<span class="jobs-field-note">{job.fileName}</span>
 			</div>
 
-			<div class="cron-field">
-				<label class="cron-field-label" for={scheduleId}>Schedule</label>
-				<ScheduleInput
+			<div class="jobs-field">
+				<label class="jobs-field-label" for={scheduleId}>Schedule</label>
+				<SchedulePicker
 					id={scheduleId}
 					value={job.schedule}
+					runAtLogin={job.runAtLogin}
 					disabled={job.missing}
 					onCommit={(schedule) => void service.updateJob(job.id, { schedule })}
+					onRunAtLogin={(runAtLogin) => void service.updateJob(job.id, { runAtLogin })}
 				/>
 			</div>
 		</div>
 
-		<div class="cron-job-footer">
-			<div class="cron-job-status">
+		<div class="jobs-job-footer">
+			<div class="jobs-job-status">
 				{#if view.status}
-					<span class:cron-error={view.status.exitCode !== 0}>
+					<span class:jobs-error={view.status.exitCode !== 0}>
 						Last run {formatLastRun(view.status.ranAt)}
 						{view.status.exitCode === 0
 							? "succeeded"
@@ -141,18 +143,18 @@
 					<span>Has not run yet.</span>
 				{/if}
 				{#if job.enabled && !view.scheduled}
-					<span class="cron-error">Not scheduled.</span>
+					<span class="jobs-error">Not scheduled.</span>
 				{/if}
 			</div>
 
-			<div class="cron-job-controls">
+			<div class="jobs-job-controls">
 				<!-- Obsidian's own toggle, hand-rolled rather than mounted through
 				     ToggleComponent: the classes are all its stylesheet needs, and
 				     a real checkbox keeps the keyboard and label behaviour the API
 				     would otherwise have to re-implement. The label has to wrap the
 				     switch, because the input inside it is transparent and covers
 				     only the left edge. -->
-				<label class="cron-toggle" title={toggleTitle}>
+				<label class="jobs-toggle" title={toggleTitle}>
 					<span
 						class="checkbox-container"
 						class:is-enabled={job.enabled}
@@ -171,7 +173,7 @@
 					</span>
 				</label>
 
-				<div class="cron-job-buttons">
+				<div class="jobs-job-buttons">
 					<button
 						type="button"
 						disabled={view.running || job.missing}
@@ -190,8 +192,8 @@
 						     whether the job should go with it. -->
 						<button
 							type="button"
-							class="cron-remove"
-							title="Forget this job. Its script is not in the cron folder's scan."
+							class="jobs-remove"
+							title="Forget this job. Its script is not in the jobs folder's scan."
 							onclick={() => void service.removeJob(job.id)}>Remove</button
 						>
 					{/if}
@@ -200,16 +202,16 @@
 		</div>
 
 		{#each errors as diagnostic (diagnostic.message)}
-			<div class="cron-diagnostic cron-error">
+			<div class="jobs-diagnostic jobs-error">
 				<span>{diagnostic.message}</span>
-				{#if diagnostic.detail}<div class="cron-detail">{diagnostic.detail}</div>{/if}
+				{#if diagnostic.detail}<div class="jobs-detail">{diagnostic.detail}</div>{/if}
 			</div>
 		{/each}
 
 		{#each warnings as diagnostic (diagnostic.message)}
-			<div class="cron-diagnostic cron-warning">
+			<div class="jobs-diagnostic jobs-warning">
 				<span>{diagnostic.message}</span>
-				{#if diagnostic.detail}<div class="cron-detail">{diagnostic.detail}</div>{/if}
+				{#if diagnostic.detail}<div class="jobs-detail">{diagnostic.detail}</div>{/if}
 			</div>
 		{/each}
 	</div>
@@ -218,7 +220,7 @@
 <style>
 	/* The grip owns a column of its own rather than sitting inside the card
 	   body, so it stays put however tall the diagnostics below make the row. */
-	.cron-job {
+	.jobs-job {
 		border: 1px solid var(--background-modifier-border);
 		border-radius: var(--radius-m);
 		background: var(--background-secondary);
@@ -228,7 +230,7 @@
 		gap: 12px;
 	}
 
-	.cron-job-body {
+	.jobs-job-body {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -237,12 +239,12 @@
 
 	/* The card being dragged is dimmed rather than hidden: taking it out of
 	   the flow would make the list jump under the pointer. */
-	.cron-job-dragging {
+	.jobs-job-dragging {
 		opacity: 0.4;
 	}
 
 	/* Obsidian styles bare buttons, so the chrome has to come back off. */
-	.cron-grip {
+	.jobs-grip {
 		align-self: stretch;
 		display: flex;
 		align-items: center;
@@ -257,35 +259,35 @@
 		cursor: grab;
 	}
 
-	.cron-grip:hover {
+	.jobs-grip:hover {
 		color: var(--text-muted);
 		background: var(--background-modifier-hover);
 	}
 
-	.cron-grip:active {
+	.jobs-grip:active {
 		cursor: grabbing;
 	}
 
-	.cron-job-fields {
+	.jobs-job-fields {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		gap: 22px;
 	}
 
 	@media (max-width: 720px) {
-		.cron-job-fields {
+		.jobs-job-fields {
 			grid-template-columns: 1fr;
 		}
 	}
 
-	.cron-field {
+	.jobs-field {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
 		min-width: 0;
 	}
 
-	.cron-field-label {
+	.jobs-field-label {
 		font-size: var(--font-ui-smaller);
 		font-weight: var(--font-medium);
 		color: var(--text-muted);
@@ -293,14 +295,14 @@
 
 	/* Deliberately not a <code> element: Obsidian's code styling would make
 	   this larger and darker than the schedule's note sitting beside it. */
-	.cron-field-note {
+	.jobs-field-note {
 		font-family: var(--font-monospace);
 		font-size: var(--font-ui-smaller);
 		color: var(--text-muted);
 		overflow-wrap: anywhere;
 	}
 
-	.cron-job-name {
+	.jobs-job-name {
 		width: 100%;
 		font-weight: var(--font-semibold);
 	}
@@ -309,7 +311,7 @@
 	   them rather than relying on whitespace alone. The body's own gap is all
 	   the space the rule gets above it, and the padding below matches it, so
 	   the rule sits evenly between the two halves. */
-	.cron-job-footer {
+	.jobs-job-footer {
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
@@ -317,7 +319,7 @@
 		border-top: 1px solid var(--background-modifier-border);
 	}
 
-	.cron-job-controls {
+	.jobs-job-controls {
 		display: flex;
 		align-items: center;
 		gap: 12px;
@@ -325,7 +327,7 @@
 	}
 
 	/* Pinned right whether or not the row wraps onto its own line. */
-	.cron-job-buttons {
+	.jobs-job-buttons {
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
@@ -334,7 +336,7 @@
 		margin-left: auto;
 	}
 
-	.cron-job-status {
+	.jobs-job-status {
 		display: flex;
 		gap: 8px;
 		flex-wrap: wrap;
@@ -342,7 +344,7 @@
 		color: var(--text-muted);
 	}
 
-	.cron-toggle {
+	.jobs-toggle {
 		display: flex;
 		align-items: center;
 	}
@@ -350,15 +352,15 @@
 	/* Focus lands on the transparent checkbox, so the ring it would draw is
 	   invisible. Obsidian puts the same outline on the switch itself, which is
 	   the part that can actually be seen. */
-	.cron-toggle .checkbox-container:has(input:focus-visible) {
+	.jobs-toggle .checkbox-container:has(input:focus-visible) {
 		outline: var(--toggle-s-border-width) solid var(--background-modifier-border-focus);
 	}
 
-	.cron-remove {
+	.jobs-remove {
 		color: var(--text-error);
 	}
 
-	.cron-diagnostic {
+	.jobs-diagnostic {
 		font-size: var(--font-ui-smaller);
 		display: flex;
 		align-items: center;
@@ -366,16 +368,16 @@
 		flex-wrap: wrap;
 	}
 
-	.cron-detail {
+	.jobs-detail {
 		flex-basis: 100%;
 		color: var(--text-muted);
 	}
 
-	.cron-error {
+	.jobs-error {
 		color: var(--text-error);
 	}
 
-	.cron-warning {
+	.jobs-warning {
 		color: var(--text-warning);
 	}
 </style>

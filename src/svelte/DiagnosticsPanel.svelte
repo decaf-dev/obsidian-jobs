@@ -17,9 +17,9 @@
 </script>
 
 {#each diagnostics as diagnostic (diagnostic.message)}
-	<div class="cron-callout cron-{diagnostic.level}">
+	<div class="jobs-callout jobs-{diagnostic.level}">
 		<svg
-			class="cron-callout-icon"
+			class="jobs-callout-icon"
 			xmlns="http://www.w3.org/2000/svg"
 			width="16"
 			height="16"
@@ -42,8 +42,8 @@
 			{/if}
 		</svg>
 
-		<div class="cron-callout-body">
-			<div class="cron-callout-title">{diagnostic.message}</div>
+		<div class="jobs-callout-body">
+			<div class="jobs-callout-title">{diagnostic.message}</div>
 			{#if diagnostic.detail}
 				{#each paragraphs(diagnostic.detail) as paragraph (paragraph)}
 					<p>{paragraph}</p>
@@ -54,40 +54,40 @@
 {/each}
 
 <style>
-	.cron-callout {
+	.jobs-callout {
 		display: flex;
 		gap: 10px;
 		padding: 10px 12px;
-		border: 1px solid color-mix(in srgb, var(--cron-accent) 30%, transparent);
+		border: 1px solid color-mix(in srgb, var(--jobs-accent) 30%, transparent);
 		border-radius: var(--radius-m);
-		background: color-mix(in srgb, var(--cron-accent) 8%, transparent);
+		background: color-mix(in srgb, var(--jobs-accent) 8%, transparent);
 		font-size: var(--font-ui-small);
 	}
 
-	.cron-error {
-		--cron-accent: var(--text-error);
+	.jobs-error {
+		--jobs-accent: var(--text-error);
 	}
 
-	.cron-warning {
-		--cron-accent: var(--text-warning);
+	.jobs-warning {
+		--jobs-accent: var(--text-warning);
 	}
 
-	.cron-callout-icon {
+	.jobs-callout-icon {
 		flex-shrink: 0;
 		margin-top: 2px;
-		color: var(--cron-accent);
+		color: var(--jobs-accent);
 	}
 
-	.cron-callout-body {
+	.jobs-callout-body {
 		min-width: 0;
 	}
 
-	.cron-callout-title {
+	.jobs-callout-title {
 		font-weight: var(--font-semibold);
-		color: var(--cron-accent);
+		color: var(--jobs-accent);
 	}
 
-	.cron-callout-body p {
+	.jobs-callout-body p {
 		margin: 6px 0 0;
 		color: var(--text-muted);
 		line-height: 1.5;
