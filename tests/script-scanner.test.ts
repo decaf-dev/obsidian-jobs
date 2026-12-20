@@ -4,14 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { createIgnoreRules } from "../src/obsidian/ignore-rules";
 import { scanScripts } from "../src/obsidian/script-scanner";
-import type { CronPaths } from "../src/obsidian/vault-paths";
+import type { JobPaths } from "../src/obsidian/vault-paths";
 
 const NO_RULES = createIgnoreRules([], []);
 
 let root: string;
-let paths: CronPaths;
+let paths: JobPaths;
 
-function cronPaths(folder: string): CronPaths {
+function jobPaths(folder: string): JobPaths {
 	return {
 		vault: path.dirname(folder),
 		folder,
@@ -35,8 +35,8 @@ async function scan(rules = NO_RULES): Promise<string[]> {
 }
 
 beforeEach(async () => {
-	root = await fs.mkdtemp(path.join(os.tmpdir(), "cron-scan-"));
-	paths = cronPaths(root);
+	root = await fs.mkdtemp(path.join(os.tmpdir(), "jobs-scan-"));
+	paths = jobPaths(root);
 });
 
 afterEach(async () => {
@@ -111,7 +111,7 @@ describe("scanScripts", () => {
 	});
 
 	// Reporting an unreadable script as gone is what marks its job missing,
-	// takes it out of the crontab and offers to remove it, only for the next
+	// takes it off its schedule and offers to remove it, only for the next
 	// scan to add it back as a new job.
 	it.skipIf(process.getuid?.() === 0)(
 		"keeps a script it cannot read instead of dropping it from the scan",
@@ -203,7 +203,7 @@ describe("scanScripts", () => {
 		expect(scanScripts(paths, NO_RULES)).rejects.toThrow(/backup:/);
 	});
 
-	it("throws when the cron folder itself cannot be read", async () => {
+	it("throws when the jobs folder itself cannot be read", async () => {
 		await fs.rm(root, { recursive: true, force: true });
 		await fs.writeFile(root, "not a folder");
 

@@ -71,6 +71,11 @@ const context = await esbuild.context({
 		esbuildSvelte({
 			compilerOptions: {
 				css: "injected",
+				// Key each component's styles by their content, not the file
+				// name. Svelte skips injecting a <style> whose id is already in
+				// the document, so a name-based id leaves the old styles in
+				// place when the plugin is updated without restarting Obsidian.
+				cssHash: ({ hash, css }) => `svelte-${hash(css)}`,
 			},
 			preprocess: sveltePreprocess(),
 		}),

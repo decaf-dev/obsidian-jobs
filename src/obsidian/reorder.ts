@@ -1,4 +1,4 @@
-import type { CronJob } from "./settings";
+import type { Job } from "./settings";
 
 /**
  * Moves one job to another position in the list.
@@ -9,14 +9,14 @@ import type { CronJob } from "./settings";
  * lands at the end — `reconcileJobs` appends.
  *
  * Returns null when nothing would change, so the caller can skip the settings
- * write and the crontab sync. `reconcileJobs` reports the same thing through
+ * write. `reconcileJobs` reports the same thing through
  * its `changed` flag.
  */
 export function moveJob(
-	jobs: readonly CronJob[],
+	jobs: readonly Job[],
 	id: string,
 	toIndex: number
-): CronJob[] | null {
+): Job[] | null {
 	const from = jobs.findIndex((job) => job.id === id);
 	if (from === -1) return null;
 	// A drop past the last card, or above the first, is an ordinary gesture

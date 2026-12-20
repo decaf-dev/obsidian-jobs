@@ -1,14 +1,14 @@
-import { DEFAULT_SCHEDULE } from "./settings";
-import type { CronJob } from "./settings";
+import { DEFAULT_SCHEDULE } from "./schedule";
+import type { Job } from "./settings";
 
 export interface ReconcileResult {
-	jobs: CronJob[];
-	added: CronJob[];
-	/** Jobs dropped because their script is gone from the cron folder. */
-	removed: CronJob[];
-	restored: CronJob[];
+	jobs: Job[];
+	added: Job[];
+	/** Jobs dropped because their script is gone from the jobs folder. */
+	removed: Job[];
+	restored: Job[];
 	/** Jobs re-pointed at the same script under a new path. */
-	moved: CronJob[];
+	moved: Job[];
 	changed: boolean;
 }
 
@@ -32,7 +32,7 @@ export interface ReconcileResult {
  * `newId` and `isIgnored` are injected so this stays pure and testable.
  */
 export function reconcileJobs(
-	jobs: readonly CronJob[],
+	jobs: readonly Job[],
 	filePaths: readonly string[],
 	newId: (fileName: string) => string,
 	isIgnored: (fileName: string) => boolean = () => false
@@ -40,9 +40,9 @@ export function reconcileJobs(
 	const present = new Set(filePaths);
 	let changed = false;
 
-	// Duplicate entries for one script would produce duplicate crontab lines
-	// and colliding log files; keep the first.
-	const kept: CronJob[] = [];
+	// Duplicate entries for one script would run it twice on every schedule
+	// and collide over one log file; keep the first.
+	const kept: Job[] = [];
 	const claimed = new Set<string>();
 	for (const job of jobs) {
 		if (claimed.has(job.fileName)) {
@@ -55,7 +55,7 @@ export function reconcileJobs(
 
 	// A job whose path is gone might have moved rather than been deleted, so
 	// nothing is deleted until the re-link pass has had a look.
-	const orphansByName = new Map<string, CronJob[]>();
+	const orphansByName = new Map<string, Job[]>();
 	for (const job of kept) {
 		if (present.has(job.fileName)) continue;
 		push(orphansByName, baseName(job.fileName), job);
@@ -79,17 +79,17 @@ export function reconcileJobs(
 		claimed.add(paths[0]);
 	}
 
-	const next: CronJob[] = [];
-	const removed: CronJob[] = [];
-	const restored: CronJob[] = [];
-	const moved: CronJob[] = [];
+	const next: Job[] = [];
+	const removed: Job[] = [];
+	const restored: Job[] = [];
+	const moved: Job[] = [];
 
 	for (const job of kept) {
 		const destination = movedTo.get(job.fileName);
 		if (destination !== undefined) {
 			// The id is kept deliberately: it names this job's log, its lock and
 			// its command palette entry, none of which the move invalidates.
-			const updated: CronJob = { ...job, fileName: destination, missing: false };
+			const updated: Job = { ...job, fileName: destination, missing: false };
 			next.push(updated);
 			moved.push(updated);
 			changed = true;
@@ -99,7 +99,7 @@ export function reconcileJobs(
 		const missing = !present.has(job.fileName);
 		if (missing && !isIgnored(job.fileName)) {
 			// The script is not on disk and nothing is hiding it, so the job
-			// describes a file that no longer exists. Its crontab line goes with
+			// describes a file that no longer exists. Its launchd agent goes with
 			// it, because the caller syncs from this list.
 			removed.push(job);
 			changed = true;
@@ -111,21 +111,22 @@ export function reconcileJobs(
 			continue;
 		}
 
-		const updated: CronJob = { ...job, missing };
+		const updated: Job = { ...job, missing };
 		next.push(updated);
 		changed = true;
 		if (!missing) restored.push(updated);
 	}
 
-	const added: CronJob[] = [];
+	const added: Job[] = [];
 	for (const filePath of filePaths) {
 		if (claimed.has(filePath)) continue;
 		claimed.add(filePath);
-		const job: CronJob = {
+		const job: Job = {
 			id: newId(filePath),
 			fileName: filePath,
 			name: defaultNameFor(filePath),
 			schedule: DEFAULT_SCHEDULE,
+			runAtLogin: false,
 			enabled: false,
 			missing: false,
 		};

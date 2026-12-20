@@ -117,14 +117,19 @@ export function run(bin: string, args: readonly string[], options: RunOptions = 
 /**
  * Synchronous variant, used only from `onunload`, which cannot await.
  */
-export function runSync(bin: string, args: readonly string[], input?: string): RunResult {
+export function runSync(
+	bin: string,
+	args: readonly string[],
+	input?: string,
+	timeoutMs = 10_000
+): RunResult {
 	// env is passed explicitly so this matches the async path; spawnSync does
 	// not reliably inherit it across every runtime this code is exercised in.
 	const result = spawnSync(bin, [...args], {
 		input,
 		env: process.env,
 		encoding: "utf8",
-		timeout: 10_000,
+		timeout: timeoutMs,
 	});
 	if (result.error) throw new CommandNotFoundError(bin, result.error);
 	return {

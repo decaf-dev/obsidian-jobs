@@ -3,10 +3,10 @@ import nodeFs from "node:fs";
 import path from "node:path";
 import type { IgnoreRules } from "./ignore-rules";
 import { LOCKS_DIR_NAME, LOGS_DIR_NAME, RUNNER_FILE_NAME } from "./settings";
-import type { CronPaths } from "./vault-paths";
+import type { JobPaths } from "./vault-paths";
 
 export interface ScriptInfo {
-	/** Path relative to the cron folder, `/`-separated. */
+	/** Path relative to the jobs folder, `/`-separated. */
 	fileName: string;
 	/** Any of the execute bits are set. */
 	executable: boolean;
@@ -21,14 +21,14 @@ export interface ScriptInfo {
 }
 
 /**
- * How far below the cron folder the scan goes.
+ * How far below the jobs folder the scan goes.
  *
  * A guard against a pathological tree rather than a considered limit; nobody
  * organises a handful of shell scripts eight folders deep.
  */
 const MAX_DEPTH = 8;
 
-export async function ensureCronFolders(paths: CronPaths): Promise<void> {
+export async function ensureJobFolders(paths: JobPaths): Promise<void> {
 	await fs.mkdir(paths.folder, { recursive: true });
 	await fs.mkdir(paths.logs, { recursive: true });
 	await fs.mkdir(paths.locks, { recursive: true });
@@ -54,12 +54,12 @@ function isReserved(name: string): boolean {
  *
  * Throws when a folder cannot be read. Returning a short list would be
  * indistinguishable from scripts having been deleted, and callers act on that
- * by taking jobs out of the crontab.
+ * by unloading jobs from launchd.
  */
-export async function scanScripts(paths: CronPaths, rules: IgnoreRules): Promise<ScriptInfo[]> {
+export async function scanScripts(paths: JobPaths, rules: IgnoreRules): Promise<ScriptInfo[]> {
 	const scripts: ScriptInfo[] = [];
 	// The chain starts at the root's real path so a symlink pointing back at
-	// the cron folder is recognised as the cycle it is.
+	// the jobs folder is recognised as the cycle it is.
 	let root: string;
 	try {
 		root = await fs.realpath(paths.folder);
@@ -160,7 +160,7 @@ async function walk(
  * Walks one subfolder, unless it is ignored, too deep, or a way back to a
  * folder already on the path to it.
  *
- * `ancestors` holds the real path of every folder from the cron folder down to
+ * `ancestors` holds the real path of every folder from the jobs folder down to
  * this one. Comparing against that, rather than against every folder the scan
  * has ever seen, is what tells a cycle apart from a shortcut: a link back to an
  * ancestor would list the same scripts twice under a longer path, while two
@@ -212,7 +212,7 @@ async function record(
 		// which a permission bit, a sync client holding it open, or a file kept
 		// in the cloud all produce. Leaving it out would tell reconciliation the
 		// script was deleted, which marks the job missing, takes it out of the
-		// crontab and offers to remove it — and the next scan that manages to
+		// schedule and offers to remove it — and the next scan that manages to
 		// read the file would add it back as a new job, its name and schedule
 		// lost.
 		out.push(unreadable(relative, error, executable));
@@ -270,7 +270,7 @@ async function startsWithShebang(fullPath: string): Promise<boolean> {
 	}
 }
 
-export async function makeExecutable(paths: CronPaths, fileName: string): Promise<void> {
+export async function makeExecutable(paths: JobPaths, fileName: string): Promise<void> {
 	await fs.chmod(path.join(paths.folder, fileName), 0o755);
 }
 
@@ -298,16 +298,14 @@ function isWatchEvent(relative: string): boolean {
 }
 
 /**
- * Watches the cron folder, and everything under it, for scripts appearing and
+ * Watches the jobs folder, and everything under it, for scripts appearing and
  * disappearing.
  *
  * `fs.watch` goes through FSEvents on macOS and can fail outright or go quiet
  * on network and synced volumes, so callers keep a polling backstop; this
- * returns a no-op stopper when the watch could not be established. Recursive
- * watching is unavailable on older Linux builds, where the same backstop covers
- * the subfolders a flat watch cannot see.
+ * returns a no-op stopper when the watch could not be established.
  */
-export function watchCronFolder(paths: CronPaths, onChange: () => void, debounceMs = 300): StopWatching {
+export function watchJobsFolder(paths: JobPaths, onChange: () => void, debounceMs = 300): StopWatching {
 	let timer: ReturnType<typeof setTimeout> | null = null;
 
 	const handle = (_event: string, fileName: string | Buffer | null) => {

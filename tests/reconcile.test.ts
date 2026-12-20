@@ -1,14 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { defaultNameFor, makeJobId, reconcileJobs } from "../src/obsidian/reconcile";
-import type { CronJob } from "../src/obsidian/settings";
+import type { Job } from "../src/obsidian/settings";
 
 const ids = (fileName: string) => `${fileName.replace(/[^a-z0-9]+/gi, "-")}-fixed`;
 
-function job(overrides: Partial<CronJob> & Pick<CronJob, "fileName">): CronJob {
+function job(overrides: Partial<Job> & Pick<Job, "fileName">): Job {
 	return {
 		id: ids(overrides.fileName),
 		name: defaultNameFor(overrides.fileName),
-		schedule: "0 3 * * *",
+		schedule: { kind: "daily", hour: 3, minute: 0 },
+		runAtLogin: false,
 		enabled: true,
 		missing: false,
 		...overrides,
@@ -23,7 +24,8 @@ describe("reconcileJobs", () => {
 		expect(result.jobs[0]).toMatchObject({
 			fileName: "backup.sh",
 			name: "Backup",
-			schedule: "0 * * * *",
+			schedule: { kind: "hours", every: 1 },
+			runAtLogin: false,
 			enabled: false,
 			missing: false,
 		});
@@ -38,7 +40,7 @@ describe("reconcileJobs", () => {
 
 	it("deletes a job whose script has vanished", () => {
 		const result = reconcileJobs(
-			[job({ fileName: "backup.sh", enabled: true, schedule: "*/5 * * * *" })],
+			[job({ fileName: "backup.sh", enabled: true, schedule: { kind: "minutes", every: 5 } })],
 			[],
 			ids
 		);
@@ -50,7 +52,7 @@ describe("reconcileJobs", () => {
 
 	it("keeps a job whose script is only excluded by the ignore settings", () => {
 		const result = reconcileJobs(
-			[job({ fileName: "lib/backup.sh", enabled: true, schedule: "*/5 * * * *" })],
+			[job({ fileName: "lib/backup.sh", enabled: true, schedule: { kind: "minutes", every: 5 } })],
 			[],
 			ids,
 			(fileName) => fileName === "lib/backup.sh"
@@ -59,7 +61,7 @@ describe("reconcileJobs", () => {
 		expect(result.jobs[0]).toMatchObject({
 			missing: true,
 			enabled: true,
-			schedule: "*/5 * * * *",
+			schedule: { kind: "minutes", every: 5 },
 		});
 	});
 
@@ -74,7 +76,7 @@ describe("reconcileJobs", () => {
 			name: "Nightly",
 			missing: false,
 			enabled: true,
-			schedule: "0 3 * * *",
+			schedule: { kind: "daily", hour: 3, minute: 0 },
 		});
 	});
 
@@ -113,7 +115,7 @@ describe("reconcileJobs", () => {
 
 describe("reconcileJobs following a moved script", () => {
 	it("re-links a job whose script moved to another folder", () => {
-		const existing = [job({ fileName: "backup.sh", name: "Nightly", schedule: "*/5 * * * *" })];
+		const existing = [job({ fileName: "backup.sh", name: "Nightly", schedule: { kind: "minutes", every: 5 } })];
 		const result = reconcileJobs(existing, ["archive/backup.sh"], ids);
 
 		expect(result.jobs).toHaveLength(1);
@@ -124,7 +126,7 @@ describe("reconcileJobs following a moved script", () => {
 			id: existing[0].id,
 			fileName: "archive/backup.sh",
 			name: "Nightly",
-			schedule: "*/5 * * * *",
+			schedule: { kind: "minutes", every: 5 },
 			enabled: true,
 			missing: false,
 		});

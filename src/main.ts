@@ -1,25 +1,25 @@
 import { Notice, Plugin } from "obsidian";
-import { CronService } from "./obsidian/cron-service";
+import { JobService } from "./obsidian/job-service";
 import { fileUrl } from "./obsidian/vault-paths";
-import { DEFAULT_SETTINGS } from "./obsidian/settings";
-import type { CronSettings } from "./obsidian/settings";
-import { CronSettingTab } from "./obsidian/settings-tab";
+import { DEFAULT_SETTINGS, sanitizeSettings } from "./obsidian/settings";
+import type { JobsSettings } from "./obsidian/settings";
+import { JobsSettingTab } from "./obsidian/settings-tab";
 
-export default class CronPlugin extends Plugin {
-	settings: CronSettings = { ...DEFAULT_SETTINGS };
-	service!: CronService;
+export default class JobsPlugin extends Plugin {
+	settings: JobsSettings = { ...DEFAULT_SETTINGS };
+	service!: JobService;
 
 	/**
-	 * onunload fires on app quit as well as on a real disable. Cron jobs are
-	 * meant to keep running while Obsidian is closed, so quitting must not
-	 * tear down the crontab.
+	 * onunload fires on app quit as well as on a real disable. Jobs are meant
+	 * to keep running while Obsidian is closed, so quitting must not unload
+	 * them from launchd.
 	 */
 	private quitting = false;
 
 	async onload() {
 		await this.loadSettings();
 
-		this.service = new CronService(this);
+		this.service = new JobService(this);
 
 		this.registerDomEvent(window, "beforeunload", () => {
 			this.quitting = true;
@@ -44,7 +44,7 @@ export default class CronPlugin extends Plugin {
 			},
 		});
 
-		this.addSettingTab(new CronSettingTab(this.app, this));
+		this.addSettingTab(new JobsSettingTab(this.app, this));
 
 		this.app.workspace.onLayoutReady(() => {
 			// initialize records its own failures as diagnostics; the catch is
@@ -53,7 +53,7 @@ export default class CronPlugin extends Plugin {
 			void this.service
 				.initialize()
 				.catch((error: unknown) => {
-					new Notice(`Cron could not start: ${error instanceof Error ? error.message : String(error)}`);
+					new Notice(`Jobs could not start: ${error instanceof Error ? error.message : String(error)}`);
 				})
 				.finally(() => {
 					this.service.startPolling((id) => this.registerInterval(id));
@@ -62,17 +62,19 @@ export default class CronPlugin extends Plugin {
 	}
 
 	onunload() {
-		// Quitting Obsidian leaves the crontab alone, so jobs keep running.
-		// Disabling or uninstalling the plugin clears its block.
+		// Quitting Obsidian leaves launchd alone, so jobs keep running.
+		// Disabling or uninstalling the plugin unloads and deletes every agent
+		// it created for this vault.
 		if (!this.quitting) {
-			this.service.teardownCrontabSync();
+			this.service.teardownAgentsSync();
 		}
 		this.service.dispose();
 	}
 
 	async loadSettings() {
-		const stored = (await this.loadData()) as Partial<CronSettings> | null;
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, stored ?? {});
+		// data.json is a file the user can edit and a synced vault can deliver,
+		// so it is read as untrusted rather than cast to the settings type.
+		this.settings = sanitizeSettings(await this.loadData());
 	}
 
 	async saveSettings() {

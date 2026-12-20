@@ -45,11 +45,14 @@ export default defineConfig(
 	},
 	{
 		// Tests exercise the pure modules directly; the plugin-review rules
-		// target runtime code and only produce noise here.
+		// target runtime code and only produce noise here. Outside Obsidian
+		// there is no window, so tests that need one put the global object in
+		// its place.
 		files: ['tests/**/*.ts'],
 		rules: {
 			'obsidianmd/hardcoded-config-path': 'off',
 			'obsidianmd/prefer-window-timers': 'off',
+			'obsidianmd/no-global-this': 'off',
 		},
 	},
 	...svelte.configs.recommended,

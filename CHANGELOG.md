@@ -5,6 +5,46 @@ All notable changes to this project are documented in this file, newest first.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries are grouped by date rather than by version.
 
+## 2026-12-20
+
+### Changed
+
+-   **Jobs are now scheduled through launchd instead of cron, and the plugin is macOS only.** Each enabled job becomes a LaunchAgent in `~/Library/LaunchAgents`, named `com.github.decaf-dev.obsidian-jobs.<vault>.<job id>`, in place of a line in a managed crontab block. The label carries a code for the vault, so two vaults no longer share one block and overwrite each other
+-   **The plugin is renamed from Cron Jobs to Jobs.** Its id is now `jobs`, the scripts folder is `<vault>/.obsidian/jobs`, and scripts are given `OBSIDIAN_JOB_ID` in place of `OBSIDIAN_CRON_JOB_ID`. Nothing is migrated: move your scripts from `.obsidian/cron` to `.obsidian/jobs`, and remove the old `# BEGIN obsidian-cron-jobs` block from your crontab by hand
+-   **Schedules are chosen from a picker rather than written as cron expressions.** The choices are every 5 to 30 minutes, every 1 to 12 hours, every day, every week on chosen days, every month on a chosen day, and only at login. Intervals are pinned to the clock, so "every 15 minutes" means :00, :15, :30 and :45
+-   A run that falls due while the Mac is asleep now happens on wake, where cron skipped it
+-   **Run now** starts from the same bare environment as a scheduled run, rather than from Obsidian's own. Started from a terminal, Obsidian carries that terminal's `PATH` and variables, so a script could pass under Run now and fail on its schedule. `SSH_AUTH_SOCK` and `TMPDIR` are read from launchd, so a terminal's own SSH agent is not used by Run now either
+-   A job saved by an earlier version, whose schedule is a cron expression, is given the default schedule and turned off rather than started on a schedule nobody chose
+-   `data.json` is read as untrusted input: a value that is missing or of the wrong type falls back to its default, field by field, and a job whose id could name a path is dropped
+
+### Added
+
+-   **Scheduled jobs can reach a vault in Desktop, Documents, Downloads or iCloud Drive.** macOS refuses a job started as a plain shell in those folders, with no prompt and no error. Scheduled runs now start through a small helper app, built on your Mac the first time the plugin loads, which macOS treats as an app of its own and asks about by name. The question is asked when you enable your first job rather than at the job's first run
+-   A warning at the top of the settings tab when macOS is refusing scheduled runs, with where to change it, and a **Check folder access** button that asks again
+-   **Also run at login** on each job, and an **Only at login** schedule, in place of the `@reboot` macro
+-   **Run at background priority**, on by default, which asks macOS to treat scheduled runs as background work so a heavy job gives way to whatever you are doing
+-   A per-job error when launchd will not load a job, for example because it is switched off under Login Items
+-   Each job is listed in macOS under its own name, as **Obsidian Job (\<job name\>)**, in Login Items and in the notice macOS shows when a background item is added. A slash or colon in the name is shown as a dash
+-   Jobs left behind by a vault that has since been moved or deleted are unloaded and removed the next time the plugin loads. A vault on a drive or network share that is not connected keeps its jobs
+-   Changing a job's schedule or name, or **Run at background priority**, waits for a job that is running to finish before reloading it, rather than stopping the run
+-   A job that launchd refused, or a helper app that failed to build, is tried again on its own, without restarting Obsidian
+
+### Fixed
+
+-   **Extra PATH entries** are searched first, as the setting says. They were added before the login shell started, which then moved them behind the system and Homebrew directories, so an entry could supply a missing command but never replace a system one
+-   A leading `~` in an **Extra PATH** entry now means your home folder. It was passed through as a literal `~`, which matches nothing
+-   **Effective PATH** shows what a job really gets. It was read from inside Obsidian, so it could list directories inherited from a terminal, and it left the Extra PATH entries out of order
+
+### Removed
+
+-   Linux support, and everything that read or wrote the crontab: the managed block, the damaged-block error, and the check for a `crontab` binary
+-   The **Login shell** setting. Jobs always run under the shell your account logs in with, or under zsh when that shell cannot take `sh`-style commands (nushell, for example)
+-   The custom cron expression field and the `@` macros
+
+### Security
+
+-   Documented that folder access granted to the helper app covers anything started through it, not only this plugin's jobs, and that macOS grants a guarded folder as a whole rather than one folder inside it
+
 ## 2026-09-06
 
 ### Added

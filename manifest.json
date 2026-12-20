@@ -1,9 +1,9 @@
 {
-	"id": "cron-jobs",
-	"name": "Cron Jobs",
+	"id": "jobs",
+	"name": "Jobs",
 	"version": "0.7.0",
 	"minAppVersion": "1.14.0",
-	"description": "Schedule cron jobs on your machine from inside Obsidian",
+	"description": "Run shell scripts on a schedule with launchd, managed from your vault. macOS only.",
 	"author": "DecafDev",
 	"authorUrl": "https://github.com/decaf-dev",
 	"isDesktopOnly": true

@@ -1,13 +1,13 @@
 /**
- * Thrown when a value cannot be represented inside a crontab line at all.
+ * Thrown when a value cannot be written into the generated runner script.
  *
- * A crontab is line-oriented, so a value containing a newline or carriage
- * return has no valid encoding. Callers surface this as an invalid job rather
- * than writing something that would corrupt the file.
+ * A newline can be single-quoted in principle, but it would break the runner
+ * across lines for anyone reading it, and a path containing one is far more
+ * likely to be a mistake than a choice. It is refused rather than written.
  */
 export class UnquotableValueError extends Error {
 	constructor(readonly value: string) {
-		super("Value contains a newline and cannot be used in a crontab line");
+		super("Value contains a newline and cannot be used in the runner script");
 		this.name = "UnquotableValueError";
 	}
 }

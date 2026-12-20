@@ -1,21 +1,21 @@
 <script lang="ts">
 	import { flip } from "svelte/animate";
-	import type { CronService } from "../obsidian/cron-service";
+	import type { JobService } from "../obsidian/job-service";
 	import DiagnosticsPanel from "./DiagnosticsPanel.svelte";
 	import ExecutableBanner from "./ExecutableBanner.svelte";
 	import JobRow from "./JobRow.svelte";
 	import type { JobStore } from "./store.svelte";
 
 	interface Props {
-		service: CronService;
+		service: JobService;
 		store: JobStore;
 	}
 
 	let { service, store }: Props = $props();
 	const folder = $derived(service.getPaths()?.folder ?? null);
 
-	// Drag state is local, and the service is called once on drop. Same shape as
-	// ScheduleInput's draft: a half-finished gesture never reaches settings.
+	// Drag state is local, and the service is called once on drop, so a
+	// half-finished gesture never reaches settings.
 	let draggingId = $state<string | null>(null);
 	let overIndex = $state<number | null>(null);
 	const fromIndex = $derived(store.views.findIndex((view) => view.job.id === draggingId));
@@ -50,15 +50,15 @@
 	}
 </script>
 
-<div class="cron-job-list">
+<div class="jobs-job-list">
 	<DiagnosticsPanel diagnostics={store.diagnostics} />
 	<ExecutableBanner {service} views={store.views} />
 
 	{#if store.views.length === 0}
-		<div class="cron-empty">
+		<div class="jobs-empty">
 			<p>No scripts yet.</p>
-			<p class="cron-empty-hint">
-				Put a shell script in the cron folder, or any folder inside it, and it will show
+			<p class="jobs-empty-hint">
+				Put a shell script in the jobs folder, or any folder inside it, and it will show
 				up here, disabled until you give it a schedule and turn it on.
 			</p>
 			{#if folder}
@@ -66,12 +66,12 @@
 			{/if}
 		</div>
 	{:else}
-		<div class="cron-jobs" role="list">
+		<div class="jobs-jobs" role="list">
 			{#each store.views as view, index (view.job.id)}
 				<!-- The slot is the drop target, not the card: it also covers the
 				     gap above the card, so there is no dead strip between rows. -->
 				<div
-					class="cron-job-slot"
+					class="jobs-job-slot"
 					role="listitem"
 					animate:flip={{ duration: 180 }}
 					ondragover={(event) => {
@@ -85,7 +85,7 @@
 					}}
 				>
 					{#if lineSide(index) === "above"}
-						<div class="cron-drop-line cron-drop-line-above"></div>
+						<div class="jobs-drop-line jobs-drop-line-above"></div>
 					{/if}
 					<JobRow
 						{view}
@@ -99,7 +99,7 @@
 						onMove={(toIndex) => move(view.job.id, toIndex)}
 					/>
 					{#if lineSide(index) === "below"}
-						<div class="cron-drop-line cron-drop-line-below"></div>
+						<div class="jobs-drop-line jobs-drop-line-below"></div>
 					{/if}
 				</div>
 			{/each}
@@ -113,8 +113,8 @@
 	   is given a class of its own in the settings tab purely so its panel and
 	   the padding can be taken back off here, leaving the cards sitting on the
 	   pane and starting at the same edge as every other section. */
-	:global(.cron-scripts-group .setting-items),
-	:global(.setting-items.cron-scripts-group) {
+	:global(.jobs-scripts-group .setting-items),
+	:global(.setting-items.jobs-scripts-group) {
 		background-color: transparent;
 		border: none;
 		border-radius: 0;
@@ -124,20 +124,20 @@
 	/* The row inside the panel carries padding of its own on top of the
 	   panel's, which would otherwise inset the cards from the sections below
 	   them. */
-	:global(.cron-scripts-group .setting-item) {
+	:global(.jobs-scripts-group .setting-item) {
 		padding: 0;
 		background-color: transparent;
 		border: none;
 	}
 
-	.cron-job-list {
+	.jobs-job-list {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
 		width: 100%;
 	}
 
-	.cron-jobs {
+	.jobs-jobs {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -145,13 +145,13 @@
 
 	/* The slot exists so the drop line can sit above its card without the
 	   flex gap opening up around it. */
-	.cron-job-slot {
+	.jobs-job-slot {
 		position: relative;
 	}
 
 	/* Centred in the 10px gap between cards, so it reads as belonging to
 	   neither and pointing at the space the card will drop into. */
-	.cron-drop-line {
+	.jobs-drop-line {
 		position: absolute;
 		left: 0;
 		right: 0;
@@ -161,15 +161,15 @@
 		pointer-events: none;
 	}
 
-	.cron-drop-line-above {
+	.jobs-drop-line-above {
 		top: -6px;
 	}
 
-	.cron-drop-line-below {
+	.jobs-drop-line-below {
 		bottom: -6px;
 	}
 
-	.cron-empty {
+	.jobs-empty {
 		border: 1px dashed var(--background-modifier-border);
 		border-radius: var(--radius-m);
 		padding: 16px;
@@ -177,15 +177,15 @@
 		color: var(--text-muted);
 	}
 
-	.cron-empty p {
+	.jobs-empty p {
 		margin: 0 0 4px;
 	}
 
-	.cron-empty-hint {
+	.jobs-empty-hint {
 		font-size: var(--font-ui-smaller);
 	}
 
-	.cron-empty code {
+	.jobs-empty code {
 		font-size: var(--font-ui-smaller);
 		overflow-wrap: anywhere;
 	}

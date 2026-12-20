@@ -15,12 +15,12 @@
 </script>
 
 {#if entries.length === 0}
-	<div class="cron-path-empty">Not probed yet.</div>
+	<div class="jobs-path-empty">Not probed yet.</div>
 {:else}
-	<details class="cron-path-details">
+	<details class="jobs-path-details">
 		<summary>
 			<svg
-				class="cron-path-chevron"
+				class="jobs-path-chevron"
 				xmlns="http://www.w3.org/2000/svg"
 				width="12"
 				height="12"
@@ -38,8 +38,8 @@
 			{entries.length === 1 ? "directory" : "directories"}
 		</summary>
 
-		<!-- Ordered because cron resolves a command against these in order. -->
-		<ol class="cron-path">
+		<!-- Ordered because a job resolves a command against these in order. -->
+		<ol class="jobs-path">
 			{#each entries as entry, index (`${index}:${entry}`)}
 				<li>{entry}</li>
 			{/each}
@@ -48,7 +48,7 @@
 {/if}
 
 <style>
-	.cron-path-details {
+	.jobs-path-details {
 		margin-top: 6px;
 	}
 
@@ -70,16 +70,16 @@
 		color: var(--text-accent-hover);
 	}
 
-	.cron-path-chevron {
+	.jobs-path-chevron {
 		flex-shrink: 0;
 		transition: transform 100ms ease-in-out;
 	}
 
-	.cron-path-details[open] .cron-path-chevron {
+	.jobs-path-details[open] .jobs-path-chevron {
 		transform: rotate(90deg);
 	}
 
-	.cron-path {
+	.jobs-path {
 		margin: 6px 0 0;
 		padding: 0;
 		list-style: none;
@@ -88,14 +88,14 @@
 		gap: 2px;
 	}
 
-	.cron-path li {
+	.jobs-path li {
 		font-family: var(--font-monospace);
 		font-size: var(--font-ui-smaller);
 		color: var(--text-normal);
 		overflow-wrap: anywhere;
 	}
 
-	.cron-path-empty {
+	.jobs-path-empty {
 		margin-top: 6px;
 		font-style: italic;
 	}

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildRunnerScript, detectLoginShell } from "../src/obsidian/runner-script";
+import { buildRunnerScript, detectLoginShell, resolveLoginShell } from "../src/obsidian/runner-script";
 import { run } from "../src/obsidian/exec";
 
 let dir: string;
@@ -23,6 +23,13 @@ async function writeRunner(overrides: Partial<Parameters<typeof buildRunnerScrip
 	return script;
 }
 
+async function exists(file: string): Promise<boolean> {
+	return fs.access(file).then(
+		() => true,
+		() => false
+	);
+}
+
 async function job(name: string, body: string): Promise<string> {
 	const file = path.join(dir, name);
 	await fs.writeFile(file, body, { mode: 0o755 });
@@ -30,7 +37,7 @@ async function job(name: string, body: string): Promise<string> {
 }
 
 beforeEach(async () => {
-	dir = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-cron-jobs-"));
+	dir = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-jobs-runner-"));
 	runner = path.join(dir, "_runner.sh");
 });
 
@@ -71,6 +78,39 @@ describe("buildRunnerScript", () => {
 		expect(status.trim()).toMatch(/^\d+ 0$/);
 	});
 
+	it("skips the start launchd makes when the plugin loads a job, and only that one", async () => {
+		await writeRunner();
+		const script = await job("hello.sh", "#!/bin/sh\necho hello from job\n");
+		const marker = path.join(dir, "locks", "hello-1.skip-load");
+		await fs.mkdir(path.dirname(marker), { recursive: true });
+		await fs.writeFile(marker, `${Math.floor(Date.now() / 1000)}\n`);
+
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		// Nothing ran: no log, no status, and the marker is used up.
+		expect(await exists(path.join(dir, "logs", "hello-1.log"))).toBe(false);
+		expect(await exists(marker)).toBe(false);
+
+		// The next start is a real one.
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		expect(await fs.readFile(path.join(dir, "logs", "hello-1.log"), "utf8")).toContain("hello from job");
+	});
+
+	it("runs anyway when the marker is old or unreadable", async () => {
+		await writeRunner();
+		const script = await job("hello.sh", "#!/bin/sh\necho hello from job\n");
+		const marker = path.join(dir, "locks", "hello-1.skip-load");
+		await fs.mkdir(path.dirname(marker), { recursive: true });
+
+		await fs.writeFile(marker, `${Math.floor(Date.now() / 1000) - 600}\n`);
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		await fs.writeFile(marker, "garbage\n");
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+
+		const log = await fs.readFile(path.join(dir, "logs", "hello-1.log"), "utf8");
+		expect(log.match(/hello from job/g)).toHaveLength(2);
+		expect(await exists(marker)).toBe(false);
+	});
+
 	it("propagates a failing exit code and captures stderr", async () => {
 		await writeRunner();
 		const script = await job("fail.sh", "#!/bin/sh\necho oh no >&2\nexit 3\n");
@@ -99,7 +139,7 @@ describe("buildRunnerScript", () => {
 		await writeRunner();
 		const script = await job(
 			"env.sh",
-			'#!/bin/sh\necho "id=$OBSIDIAN_CRON_JOB_ID vault=$OBSIDIAN_VAULT_PATH"\n'
+			'#!/bin/sh\necho "id=$OBSIDIAN_JOB_ID vault=$OBSIDIAN_VAULT_PATH"\n'
 		);
 
 		await run(runner, ["env-1", script]);
@@ -107,7 +147,7 @@ describe("buildRunnerScript", () => {
 		expect(log).toContain(`id=env-1 vault=${dir}`);
 	});
 
-	it("prepends extraPath so cron jobs can find non-default binaries", async () => {
+	it("prepends extraPath so jobs can find non-default binaries", async () => {
 		const binDir = path.join(dir, "bin");
 		await fs.mkdir(binDir);
 		await fs.writeFile(path.join(binDir, "only-here"), "#!/bin/sh\necho found it\n", {
@@ -119,6 +159,39 @@ describe("buildRunnerScript", () => {
 		await run(runner, ["bin-1", script]);
 		const log = await fs.readFile(path.join(dir, "logs", "bin-1.log"), "utf8");
 		expect(log).toContain("found it");
+	});
+
+	it("puts extraPath ahead of the system directories", async () => {
+		// A stand-in for a system command. Added to PATH before the login
+		// shell starts, an entry ends up behind /bin, and the real one wins.
+		const binDir = path.join(dir, "bin with space");
+		await fs.mkdir(binDir);
+		await fs.writeFile(path.join(binDir, "ls"), "#!/bin/sh\necho the override ran\n", {
+			mode: 0o755,
+		});
+		await writeRunner({ extraPath: [binDir] });
+		const script = await job(
+			"overrides.sh",
+			'#!/bin/sh\nls\necho "first=${PATH%%:*}"\necho "leak=${OBSIDIAN_JOBS_EXTRA_PATH:-none}"\n'
+		);
+
+		const result = await run(runner, ["bin-2", script]);
+		expect(result.code).toBe(0);
+		const log = await fs.readFile(path.join(dir, "logs", "bin-2.log"), "utf8");
+		expect(log).toContain("the override ran");
+		expect(log).toContain(`first=${binDir}`);
+		// The variable that carries the entries in is not left for the script.
+		expect(log).toContain("leak=none");
+	});
+
+	it("runs a script with no #! line when extraPath is set", async () => {
+		await writeRunner({ extraPath: [path.join(dir, "bin")] });
+		const script = await job("bare.sh", "echo ran without a shebang\n");
+
+		const result = await run(runner, ["bare-1", script]);
+		expect(result.code).toBe(0);
+		const log = await fs.readFile(path.join(dir, "logs", "bare-1.log"), "utf8");
+		expect(log).toContain("ran without a shebang");
 	});
 
 	it("skips a run with exit 75 while another holds the lock", async () => {
@@ -231,20 +304,30 @@ describe("buildRunnerScript", () => {
 	});
 });
 
-describe("detectLoginShell", () => {
-	it("prefers an explicit override", () => {
-		expect(detectLoginShell("/opt/homebrew/bin/fish")).toBe("/opt/homebrew/bin/fish");
-		expect(detectLoginShell("  ")).toBe(detectLoginShell(null));
+describe("resolveLoginShell", () => {
+	it("keeps a shell the runner can drive", () => {
+		expect(resolveLoginShell("/bin/zsh")).toBe("/bin/zsh");
+		expect(resolveLoginShell("/bin/bash")).toBe("/bin/bash");
+		expect(resolveLoginShell(" /opt/homebrew/bin/fish ")).toBe("/opt/homebrew/bin/fish");
 	});
 
-	it("falls back to a platform default", () => {
-		const previous = process.env.SHELL;
-		delete process.env.SHELL;
-		try {
-			const expected = os.platform() === "darwin" ? "/bin/zsh" : "/bin/bash";
-			expect(detectLoginShell(null)).toBe(expected);
-		} finally {
-			if (previous !== undefined) process.env.SHELL = previous;
-		}
+	it("uses zsh for a shell that does not take sh-style commands", () => {
+		expect(resolveLoginShell("/opt/homebrew/bin/nu")).toBe("/bin/zsh");
+		expect(resolveLoginShell("/usr/local/bin/xonsh")).toBe("/bin/zsh");
+	});
+
+	it("uses zsh when the account's shell is unknown or not a path", () => {
+		expect(resolveLoginShell(null)).toBe("/bin/zsh");
+		expect(resolveLoginShell(undefined)).toBe("/bin/zsh");
+		expect(resolveLoginShell("  ")).toBe("/bin/zsh");
+		expect(resolveLoginShell("zsh")).toBe("/bin/zsh");
+	});
+});
+
+describe("detectLoginShell", () => {
+	it("returns an absolute path to a supported shell", () => {
+		const shell = detectLoginShell();
+		expect(shell.startsWith("/")).toBe(true);
+		expect(resolveLoginShell(shell)).toBe(shell);
 	});
 });

@@ -1,4 +1,4 @@
-import type { CronService, JobView } from "../obsidian/cron-service";
+import type { JobService, JobView } from "../obsidian/job-service";
 import type { Diagnostic } from "../obsidian/diagnostics";
 
 export interface JobStore {
@@ -15,7 +15,7 @@ export interface JobStore {
  * single subscription rather than one per component. `subscribe` returns its
  * own unsubscribe, which the caller owns.
  */
-export function createJobStore(service: CronService): JobStore & { dispose(): void } {
+export function createJobStore(service: JobService): JobStore & { dispose(): void } {
 	let views = $state<JobView[]>(service.getViews());
 	let diagnostics = $state<Diagnostic[]>(service.getDiagnostics());
 	let blocked = $state<boolean>(service.isBlocked());
