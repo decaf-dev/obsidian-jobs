@@ -12,6 +12,8 @@ Entries are grouped by date rather than by version.
 -   **A Manual schedule**, for a job that only runs when you run it. Nothing is registered with launchd for it, so it has no enable toggle and no **Also run at login**
 -   **A ⋮ menu on each job** holding **Run now**, **View logs**, **View script**, which shows the script in Finder, and, while a run is under way, **Kill process**. Kill process stops a run whether **Run now** or its schedule started it, along with everything the script started, and the run is recorded as **stopped**. The **Run now** and **Log** buttons are gone from the row
 -   **A job's row shows Running...** while a run is under way, whether **Run now** or its schedule started it
+-   **Remove all managed jobs asks you to confirm** before it turns every job off and unloads them
+-   **A monthly job on the 29th, 30th or 31st warns** that months without that day are skipped
 
 ### Fixed
 
@@ -20,6 +22,10 @@ Entries are grouped by date rather than by version.
 
 ### Changed
 
+-   **A new job is named after its script alone.** `backup/nightly-sync.sh` is now **Nightly sync** rather than **Backup / Nightly sync**. Existing jobs keep their names
+-   **Notices name a job as Obsidian Job (\<name\>)**, matching how macOS lists it, for example **Obsidian Job (Nightly backup) is now enabled.**
+-   **Also run at login moved into the job's ⋮ menu**, and the line under the schedule that spelled it out in words is gone. The ⋮ button is larger and drawn as a regular button
+-   **Rescan jobs folder** is now first under **Jobs folder**, rather than under **Troubleshooting**, and **Run at background priority** is last under **Running**
 -   **Include files replaces Ignored folders and Ignored files.** Rather than typing what to leave out, pick the scripts that should be jobs from a dropdown of the `.sh` files in the jobs folder. With nothing picked every script is a job, as before. Once one is picked, only the picked scripts are: the rest leave the job list, the command palette and launchd, and keep their names and schedules for when they are included again. An entry is a script's whole path, and follows the script if it is moved to another folder
 -   **Upgrading turns every job off.** Settings saved by an earlier version are not carried over: the ignore lists are deleted from `data.json`, every job is turned off and unloaded from launchd, and **Include files** starts empty, so every script is listed. Turn on the jobs you want, and pick scripts under **Include files** to leave the rest out. Names and schedules are kept
 -   A folder the plugin cannot read no longer stops the scan when **Include files** lists scripts and none of them are in it, and a job whose script is in such a folder keeps its name, schedule and enabled state. While a folder cannot be read, **Include files** still offers the scripts the scan could reach

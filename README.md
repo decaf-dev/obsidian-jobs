@@ -20,19 +20,19 @@ The plugin picks up every `.sh` file it finds there, **including the ones in sub
 <your vault>/.obsidian/jobs/
 ├── nightly-backup.sh          ->  "Nightly backup"
 ├── backup/
-│   └── nightly-sync.sh        ->  "Backup / Nightly sync"
+│   └── nightly-sync.sh        ->  "Nightly sync"
 └── lib/
-    └── _shared.sh             ->  "Lib / Shared"
+    └── _shared.sh             ->  "Shared"
 ```
 
-A nested script is named after the folders it sits in, so two scripts called `backup.sh` in different folders are still told apart in the command palette. The name is only a starting point — rename a job and the plugin leaves your name alone from then on.
+A nested script is named after the script alone, not the folders it sits in, so two scripts called `backup.sh` in different folders start with the same name. The name is only a starting point — rename a job and the plugin leaves your name alone from then on.
 
 Each job has:
 
 -   a **name**, which is yours to change and is only used for display and for the command palette
 -   a **schedule**, chosen from a picker
 -   an **enable toggle**, which a **Manual** job does not have
--   a **⋮ menu** with **Run now**, **Kill process** while a run is under way, **View logs**, and **View script**, which shows the script in Finder
+-   a **⋮ menu** with **Run now**, **Kill process** while a run is under way, **Also run at login**, **View logs**, and **View script**, which shows the script in Finder
 
 **Kill process** stops a run whether **Run now** or its schedule started it. The script and everything it started are sent `SIGTERM`, then `SIGKILL` five seconds later if they are still running. That includes anything they start while they are being stopped, and anything left running by a process that has already exited. The one exception is a process that deliberately detaches itself into a new session, as a daemon does. The job's lock is only released once all of it has gone, and the run is recorded as **stopped** in the log and on the job's row, even if the script handled `SIGTERM` and exited cleanly. A run is stopped only when the plugin can confirm that the process holding the job's lock is that job's run, so a lock left behind by a run that died never leads to stopping something else.
 
@@ -50,7 +50,7 @@ Every job also gets a **Run script: \<name\>** command in the command palette, s
 | Only at login | once each time you log in to your Mac, and at no other time |
 | Manual | only when you run it, from its menu or the command palette. Nothing is registered with launchd |
 
-Any timed schedule can **also run at login**.
+Any timed schedule can **also run at login**, switched on from the job's ⋮ menu.
 
 There are no cron expressions. launchd does not have them — it takes a list of exact times — and the picker's choices are the ones that turn into a short, predictable list.
 
@@ -143,7 +143,7 @@ com.github.decaf-dev.obsidian-jobs.<vault>.<job id>.plist
 
 **A record of whether scheduled jobs can reach each vault**, in `~/Library/Application Support/Obsidian Jobs/access/`.
 
-To take everything back out, use **Remove all managed jobs** in the settings, or disable the plugin. Either one unloads this vault's jobs and deletes their files. The helper app is left in place, since other vaults may be using it; delete the `Obsidian Jobs` folder in Application Support to remove it too.
+To take everything back out, use **Remove all managed jobs** in the settings, which asks you to confirm first, or disable the plugin. Either one unloads this vault's jobs and deletes their files. The helper app is left in place, since other vaults may be using it; delete the `Obsidian Jobs` folder in Application Support to remove it too.
 
 If you move or delete a vault, its jobs are cleaned up the next time the plugin loads in any vault.
 
