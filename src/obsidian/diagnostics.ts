@@ -177,7 +177,9 @@ export function getJobDiagnostics(job: Job, script: ScriptInfo | undefined): Dia
 		diagnostics.push({ level: "error", message: validation.error });
 	}
 
-	if (!isPlistSafe(job.fileName)) {
+	// Only a launchd file cannot hold the name. A manual job never has one,
+	// and Run now passes the name as an argument, which can.
+	if (job.schedule.kind !== "manual" && !isPlistSafe(job.fileName)) {
 		diagnostics.push({
 			level: "error",
 			message: "The filename contains a control character and cannot be scheduled.",

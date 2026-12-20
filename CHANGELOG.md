@@ -10,7 +10,13 @@ Entries are grouped by date rather than by version.
 ### Added
 
 -   **A Manual schedule**, for a job that only runs when you run it. Nothing is registered with launchd for it, so it has no enable toggle and no **Also run at login**
--   **A ⋮ menu on each job** holding **Run now**, **View logs**, **View script**, which shows the script in Finder, and, while a run is under way, **Kill process**. Kill process stops a run whether **Run now** or its schedule started it. The **Run now** and **Log** buttons are gone from the row
+-   **A ⋮ menu on each job** holding **Run now**, **View logs**, **View script**, which shows the script in Finder, and, while a run is under way, **Kill process**. Kill process stops a run whether **Run now** or its schedule started it, along with everything the script started, and the run is recorded as **stopped**. The **Run now** and **Log** buttons are gone from the row
+-   **A job's row shows Running...** while a run is under way, whether **Run now** or its schedule started it
+
+### Fixed
+
+-   **A job's lock now keeps runs apart on drives without hard links**, such as FAT or exFAT. Before, a second run could take the lock from one still under way
+-   **A job launchd would not unload is tried again** on later polls, rather than staying loaded until the next change
 
 ### Changed
 

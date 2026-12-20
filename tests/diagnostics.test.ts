@@ -81,6 +81,12 @@ describe("getJobDiagnostics", () => {
 		expect(isSchedulable(job({ fileName }), script({ fileName }))).toBe(false);
 	});
 
+	it("does not hold such a filename against a manual job, which never needs a property list", () => {
+		const fileName = "bad\u0001name.sh";
+		const manual = job({ fileName, schedule: { kind: "manual" } });
+		expect(getJobDiagnostics(manual, script({ fileName }))).toEqual([]);
+	});
+
 	it("warns about a script it could not read, and keeps it schedulable", () => {
 		const unreadable = script({ readError: "EACCES: permission denied" });
 		const diagnostics = getJobDiagnostics(job(), unreadable);

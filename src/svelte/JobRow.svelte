@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Menu } from "obsidian";
-	import type { JobService, JobView } from "../obsidian/job-service";
+	import type { JobService, JobView, RunHandle } from "../obsidian/job-service";
 	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
 
@@ -29,7 +29,8 @@
 	}: Props = $props();
 
 	let card: HTMLDivElement;
-	let menuButton: HTMLButtonElement;
+	// Cleared by Svelte when the row goes away.
+	let menuButton: HTMLButtonElement | undefined;
 	/** Set while the menu is being put together, so a double click opens one. */
 	let openingMenu = false;
 
@@ -60,15 +61,22 @@
 	 * last drawn, which only the job's lock can say.
 	 */
 	async function openMenu() {
-		if (openingMenu) return;
+		if (openingMenu || menuButton === undefined) return;
+		const opener = menuButton;
 		openingMenu = true;
-		let pid: number | null = null;
+		let run: RunHandle | null = null;
 		try {
-			pid = await service.findRunningPid(job.id);
+			run = await service.findRun(job.id);
 		} finally {
 			openingMenu = false;
 		}
-		const running = view.running || pid !== null;
+		// The lookup can take a moment. The settings may have closed, or the
+		// job gone from the list, in the meantime.
+		if (!opener.isConnected) return;
+		const running = view.running || run !== null;
+		// The run shown is the run stopped: a menu left open while it finishes
+		// and another starts must not stop the newer one.
+		const shown = run;
 
 		const menu = new Menu();
 		menu.addItem((item) =>
@@ -79,12 +87,18 @@
 				.onClick(() => void service.runNow(job.id))
 		);
 		if (running) {
+			// Offered disabled for a run that cannot be confirmed yet, such as
+			// one Run now has only just started, rather than offered and then
+			// refused.
 			menu.addItem((item) =>
 				item
 					.setTitle("Kill process")
 					.setIcon("square")
 					.setWarning(true)
-					.onClick(() => void service.killJob(job.id))
+					.setDisabled(shown === null)
+					.onClick(() => {
+						if (shown !== null) void service.killJob(job.id, shown);
+					})
 			);
 		}
 		menu.addSeparator();
@@ -104,8 +118,8 @@
 
 		// Placed under the button rather than at the pointer, so it opens in
 		// the same place from the keyboard as from a click.
-		const rect = menuButton.getBoundingClientRect();
-		menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, menuButton.ownerDocument);
+		const rect = opener.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, opener.ownerDocument);
 	}
 
 	function onRename(event: Event) {
@@ -196,11 +210,13 @@
 				{#if view.running}
 					<span>Running...</span>
 				{:else if view.status}
-					<span class:jobs-error={view.status.exitCode !== 0}>
+					<span class:jobs-error={view.status.stopped || view.status.exitCode !== 0}>
 						Last run {formatLastRun(view.status.ranAt)}
-						{view.status.exitCode === 0
-							? "succeeded"
-							: `failed with exit code ${view.status.exitCode}`}
+						{view.status.stopped
+							? "was stopped"
+							: view.status.exitCode === 0
+								? "succeeded"
+								: `failed with exit code ${view.status.exitCode}`}
 					</span>
 				{:else}
 					<span>Has not run yet.</span>
