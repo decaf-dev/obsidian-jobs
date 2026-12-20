@@ -424,7 +424,7 @@ describe("JobService against launchd", () => {
 
 		expect(service.getViews().map((view) => view.job.name)).toEqual(["Other"]);
 		expect([...launchd.keys()]).toEqual([agentLabel(key, OTHER_ID)]);
-		expect(notices).toContain("Hello is no longer in Include files, so it is coming off its schedule.");
+		expect(notices).toContain("Obsidian Job (Hello) is no longer in Include files, so it is coming off its schedule.");
 
 		// Off the list again, so every script is a job, as it was before.
 		await service.excludeFile("other.sh");
@@ -435,7 +435,7 @@ describe("JobService against launchd", () => {
 			job({ id: OTHER_ID, fileName: "other.sh", name: "Other" }),
 		]);
 		expect(await agentFiles()).toHaveLength(2);
-		expect(notices).toContain("Hello is in Include files again, so it is going back on its schedule.");
+		expect(notices).toContain("Obsidian Job (Hello) is in Include files again, so it is going back on its schedule.");
 	});
 
 	it("does not give a script a row when it turns up while others are included", async () => {
@@ -578,7 +578,7 @@ describe("JobService against launchd", () => {
 		notices.length = 0;
 		staleRun();
 		await settle();
-		expect(notices).toEqual(["Hello: its script is not in Include files."]);
+		expect(notices).toEqual(["Obsidian Job (Hello): its script is not in Include files."]);
 		expect(service.getViews().some((view) => view.running)).toBe(false);
 	});
 
@@ -715,12 +715,12 @@ describe("Kill process", () => {
 
 		await service.killJob(JOB_ID);
 		expect(kill.mock.calls).toEqual([[4242, "SIGTERM"]]);
-		expect(notices).toContain("Stopping Hello...");
+		expect(notices).toContain("Stopping Obsidian Job (Hello)...");
 
 		// What the runner does once it has seen the stop through.
 		await fs.writeFile(getStatusPath(service.getPaths()!, JOB_ID), "1766239138 0 stopped\n");
 		await fs.rm(getLockPath(service.getPaths()!, JOB_ID));
-		await until(() => notices.includes("Hello was stopped."));
+		await until(() => notices.includes("Obsidian Job (Hello) was stopped."));
 		expect(service.getViews()[0].running).toBe(false);
 		expect(service.getViews()[0].status).toMatchObject({ exitCode: 0, stopped: true });
 	});
@@ -747,7 +747,7 @@ describe("Kill process", () => {
 		expect(await service.findRun(JOB_ID)).toBeNull();
 		await service.killJob(JOB_ID);
 		expect(kill).not.toHaveBeenCalled();
-		expect(notices).toContain("Hello is not running.");
+		expect(notices).toContain("Obsidian Job (Hello) is not running.");
 	});
 
 	it("signals nothing when the process cannot be looked up", async () => {
@@ -783,12 +783,12 @@ describe("Run now", () => {
 		runnerCode = STOPPED_EXIT_CODE;
 
 		await service.runNow(JOB_ID);
-		expect(notices.at(-1)).toBe("Hello was stopped.");
+		expect(notices.at(-1)).toBe("Obsidian Job (Hello) was stopped.");
 
 		// A later run that succeeds is not reported as stopped.
 		runnerCode = 0;
 		await service.runNow(JOB_ID);
-		expect(notices.at(-1)).toBe("Hello finished.");
+		expect(notices.at(-1)).toBe("Obsidian Job (Hello) finished.");
 	});
 
 	it("starts one run when asked twice at once", async () => {
@@ -798,7 +798,7 @@ describe("Run now", () => {
 
 		await Promise.all([service.runNow(JOB_ID), service.runNow(JOB_ID)]);
 		expect(runnerCalls).toBe(1);
-		expect(notices).toContain("Hello is already running.");
+		expect(notices).toContain("Obsidian Job (Hello) is already running.");
 		expect(service.getViews()[0].running).toBe(false);
 	});
 });
