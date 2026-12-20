@@ -212,14 +212,39 @@ function describeWeekdays(weekdays: readonly number[]): string {
 }
 
 /** A sentence for the settings UI, and for anywhere else a schedule is named. */
+/**
+ * "a, b and c". Past four the list is cut short: every 5 minutes is twelve
+ * times an hour, and three are enough to show the pattern.
+ */
+function listTimes(times: readonly string[]): string {
+	if (times.length > 4) return `${times.slice(0, 3).join(", ")} and so on`;
+	if (times.length === 1) return times[0];
+	return `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}`;
+}
+
+/**
+ * Says when a schedule runs, for the line under the picker.
+ *
+ * An interval is described by the clock times it lands on rather than by
+ * repeating "every 15 minutes", which the picker already shows. The times are
+ * the part that is not obvious: intervals are pinned to the clock, not counted
+ * from when the job was switched on.
+ */
 export function describeSchedule(schedule: Schedule): string {
 	switch (schedule.kind) {
-		case "minutes":
-			return `Every ${schedule.every} minutes, counted from the hour`;
-		case "hours":
-			return schedule.every === 1
-				? "Every hour, on the hour"
-				: `Every ${schedule.every} hours, on the hour`;
+		case "minutes": {
+			const times: string[] = [];
+			for (let minute = 0; minute < 60; minute += schedule.every) {
+				times.push(`:${String(minute).padStart(2, "0")}`);
+			}
+			return `Each hour at ${listTimes(times)}`;
+		}
+		case "hours": {
+			if (schedule.every === 1) return "On the hour";
+			const times: string[] = [];
+			for (let hour = 0; hour < 24; hour += schedule.every) times.push(formatTime(hour, 0));
+			return `At ${listTimes(times)}`;
+		}
 		case "daily":
 			return `Every day at ${formatTime(schedule.hour, schedule.minute)}`;
 		case "weekly":

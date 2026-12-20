@@ -128,9 +128,13 @@ describe("toCalendarIntervals", () => {
 
 describe("describeSchedule", () => {
 	it("names each kind", () => {
-		expect(describeSchedule({ kind: "minutes", every: 15 })).toBe("Every 15 minutes, counted from the hour");
-		expect(describeSchedule({ kind: "hours", every: 1 })).toBe("Every hour, on the hour");
-		expect(describeSchedule({ kind: "hours", every: 6 })).toBe("Every 6 hours, on the hour");
+		expect(describeSchedule({ kind: "minutes", every: 30 })).toBe("Each hour at :00 and :30");
+		expect(describeSchedule({ kind: "minutes", every: 15 })).toBe("Each hour at :00, :15, :30 and :45");
+		expect(describeSchedule({ kind: "minutes", every: 5 })).toBe("Each hour at :00, :05, :10 and so on");
+		expect(describeSchedule({ kind: "hours", every: 1 })).toBe("On the hour");
+		expect(describeSchedule({ kind: "hours", every: 12 })).toBe("At 00:00 and 12:00");
+		expect(describeSchedule({ kind: "hours", every: 6 })).toBe("At 00:00, 06:00, 12:00 and 18:00");
+		expect(describeSchedule({ kind: "hours", every: 2 })).toBe("At 00:00, 02:00, 04:00 and so on");
 		expect(describeSchedule({ kind: "daily", hour: 3, minute: 0 })).toBe("Every day at 03:00");
 		expect(describeSchedule({ kind: "monthly", day: 1, hour: 9, minute: 5 })).toBe(
 			"On the 1st of every month at 09:05"

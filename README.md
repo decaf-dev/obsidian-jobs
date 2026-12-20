@@ -39,8 +39,8 @@ Every job also gets a **Run script: \<name\>** command in the command palette, s
 
 | Choice | Runs |
 | --- | --- |
-| Every few minutes | every 5, 10, 15, 20 or 30 minutes, counted from the hour: "every 15 minutes" means :00, :15, :30 and :45 |
-| Every few hours | every 1, 2, 3, 4, 6, 8 or 12 hours, on the hour, counted from midnight |
+| Every 5, 10, 15, 20 or 30 minutes | counted from the hour: "every 15 minutes" means :00, :15, :30 and :45 |
+| Every 1, 2, 3, 4, 6, 8 or 12 hours | on the hour, counted from midnight: "every 6 hours" means 00:00, 06:00, 12:00 and 18:00 |
 | Every day | at a time you pick |
 | Every week | on the days you pick, at a time you pick |
 | Every month | on a day of the month, at a time you pick. A month that does not have that day is skipped |

@@ -21,14 +21,43 @@
 
 	let { id, value, runAtLogin, disabled = false, onCommit, onRunAtLogin }: Props = $props();
 
-	const KINDS: readonly { kind: ScheduleKind; label: string }[] = [
-		{ kind: "minutes", label: "Every few minutes" },
-		{ kind: "hours", label: "Every few hours" },
-		{ kind: "daily", label: "Every day" },
-		{ kind: "weekly", label: "Every week" },
-		{ kind: "monthly", label: "Every month" },
-		{ kind: "login", label: "Only at login" },
+	interface Choice {
+		/** The option's value: a kind, with its interval where it has one. */
+		key: string;
+		label: string;
+		kind: ScheduleKind;
+		every?: number;
+	}
+
+	// One list answers "how often?" in one step. Asking for the unit first and
+	// the number second reads as the same question twice. The choices are in
+	// three runs, which the menu separates: minutes, hours, then the calendar.
+	const MINUTE_CHOICES: readonly Choice[] = MINUTE_STEPS.map((every) => ({
+		key: `minutes:${every}`,
+		label: `Every ${every} minutes`,
+		kind: "minutes",
+		every,
+	}));
+
+	const HOUR_CHOICES: readonly Choice[] = HOUR_STEPS.map((every) => ({
+		key: `hours:${every}`,
+		label: every === 1 ? "Every hour" : `Every ${every} hours`,
+		kind: "hours",
+		every,
+	}));
+
+	const CALENDAR_CHOICES: readonly Choice[] = [
+		{ key: "daily", label: "Every day", kind: "daily" },
+		{ key: "weekly", label: "Every week", kind: "weekly" },
+		{ key: "monthly", label: "Every month", kind: "monthly" },
+		{ key: "login", label: "Only at login", kind: "login" },
 	];
+
+	const CHOICES = [...MINUTE_CHOICES, ...HOUR_CHOICES, ...CALENDAR_CHOICES];
+
+	const choiceKey = $derived(
+		value.kind === "minutes" || value.kind === "hours" ? `${value.kind}:${value.every}` : value.kind
+	);
 
 	// Sunday is 0 for launchd, and the row is laid out in that order.
 	const DAYS: readonly { short: string; name: string }[] = [
@@ -55,13 +84,15 @@
 		return (event.currentTarget as HTMLSelectElement).value;
 	}
 
-	function onKind(event: Event) {
-		onCommit(withKind(value, selected(event) as ScheduleKind));
-	}
-
-	function onEvery(event: Event) {
-		if (value.kind !== "minutes" && value.kind !== "hours") return;
-		onCommit({ kind: value.kind, every: Number(selected(event)) });
+	function onChoice(event: Event) {
+		const choice = CHOICES.find((entry) => entry.key === selected(event));
+		if (choice === undefined) return;
+		if (choice.kind === "minutes" || choice.kind === "hours") {
+			onCommit({ kind: choice.kind, every: choice.every ?? 1 });
+			return;
+		}
+		// Moving between day, week and month keeps the time already chosen.
+		if (choice.kind !== value.kind) onCommit(withKind(value, choice.kind));
 	}
 
 	function onTime(event: Event) {
@@ -90,37 +121,21 @@
 </script>
 
 <div class="jobs-schedule">
-	<select {id} class="dropdown jobs-schedule-select" {disabled} value={value.kind} onchange={onKind}>
-		{#each KINDS as option (option.kind)}
-			<option value={option.kind}>{option.label}</option>
+	<select {id} class="dropdown jobs-schedule-select" {disabled} value={choiceKey} onchange={onChoice}>
+		{#each MINUTE_CHOICES as choice (choice.key)}
+			<option value={choice.key}>{choice.label}</option>
+		{/each}
+		<hr />
+		{#each HOUR_CHOICES as choice (choice.key)}
+			<option value={choice.key}>{choice.label}</option>
+		{/each}
+		<hr />
+		{#each CALENDAR_CHOICES as choice (choice.key)}
+			<option value={choice.key}>{choice.label}</option>
 		{/each}
 	</select>
 
-	{#if value.kind === "minutes"}
-		<select
-			class="dropdown jobs-schedule-select"
-			aria-label="How often"
-			{disabled}
-			value={String(value.every)}
-			onchange={onEvery}
-		>
-			{#each MINUTE_STEPS as step (step)}
-				<option value={String(step)}>Every {step} minutes</option>
-			{/each}
-		</select>
-	{:else if value.kind === "hours"}
-		<select
-			class="dropdown jobs-schedule-select"
-			aria-label="How often"
-			{disabled}
-			value={String(value.every)}
-			onchange={onEvery}
-		>
-			{#each HOUR_STEPS as step (step)}
-				<option value={String(step)}>{step === 1 ? "Every hour" : `Every ${step} hours`}</option>
-			{/each}
-		</select>
-	{:else if value.kind !== "login"}
+	{#if value.kind === "daily" || value.kind === "weekly" || value.kind === "monthly"}
 		{#if value.kind === "weekly"}
 			<div class="jobs-schedule-days" role="group" aria-label="Days of the week">
 				{#each DAYS as day, index (day.name)}
