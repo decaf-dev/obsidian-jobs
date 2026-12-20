@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { shellSingleQuote } from "./shell-quote";
 
 export interface RunnerOptions {
@@ -11,18 +13,43 @@ export interface RunnerOptions {
 	logMaxBytes: number;
 }
 
+const FALLBACK_SHELL = "/bin/zsh";
+
 /**
- * The login shell to run jobs under.
- *
- * Captured by the plugin, from Obsidian's own environment, rather than read
- * inside the runner, so a scheduled run and a manual one are guaranteed the
- * same shell whatever environment each happens to start with.
+ * Shells that accept what the runner asks of one: `-l -c`, a quoted variable,
+ * and `exec`. Anything else, such as nushell or xonsh, would fail on every
+ * run, so a job is run under zsh for those accounts.
  */
-export function detectLoginShell(override?: string | null): string {
-	if (override && override.trim() !== "") return override.trim();
-	const fromEnv = process.env.SHELL;
-	if (fromEnv && fromEnv.trim() !== "") return fromEnv.trim();
-	return "/bin/zsh";
+const SUPPORTED_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+
+/**
+ * Chooses the shell jobs run under, given the shell an account logs in with.
+ *
+ * The shell only supplies the environment: it reads the account's profile and
+ * then hands over to the script, whose own #! line picks its interpreter.
+ */
+export function resolveLoginShell(accountShell: string | null | undefined): string {
+	const shell = accountShell?.trim() ?? "";
+	if (!path.isAbsolute(shell)) return FALLBACK_SHELL;
+	return SUPPORTED_SHELLS.has(path.basename(shell)) ? shell : FALLBACK_SHELL;
+}
+
+/**
+ * The login shell to run jobs under: the one this account logs in with.
+ *
+ * Read from the account record, falling back to Obsidian's environment, and
+ * captured by the plugin rather than read inside the runner, so a scheduled
+ * run and a manual one are guaranteed the same shell whatever environment
+ * each happens to start with.
+ */
+export function detectLoginShell(): string {
+	let accountShell: string | null = null;
+	try {
+		accountShell = os.userInfo().shell;
+	} catch {
+		// No account record to read; the environment is the next best source.
+	}
+	return resolveLoginShell(accountShell || process.env.SHELL);
 }
 
 /**

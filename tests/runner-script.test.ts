@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildRunnerScript, detectLoginShell } from "../src/obsidian/runner-script";
+import { buildRunnerScript, detectLoginShell, resolveLoginShell } from "../src/obsidian/runner-script";
 import { run } from "../src/obsidian/exec";
 
 let dir: string;
@@ -231,19 +231,30 @@ describe("buildRunnerScript", () => {
 	});
 });
 
-describe("detectLoginShell", () => {
-	it("prefers an explicit override", () => {
-		expect(detectLoginShell("/opt/homebrew/bin/fish")).toBe("/opt/homebrew/bin/fish");
-		expect(detectLoginShell("  ")).toBe(detectLoginShell(null));
+describe("resolveLoginShell", () => {
+	it("keeps a shell the runner can drive", () => {
+		expect(resolveLoginShell("/bin/zsh")).toBe("/bin/zsh");
+		expect(resolveLoginShell("/bin/bash")).toBe("/bin/bash");
+		expect(resolveLoginShell(" /opt/homebrew/bin/fish ")).toBe("/opt/homebrew/bin/fish");
 	});
 
-	it("falls back to the macOS default", () => {
-		const previous = process.env.SHELL;
-		delete process.env.SHELL;
-		try {
-			expect(detectLoginShell(null)).toBe("/bin/zsh");
-		} finally {
-			if (previous !== undefined) process.env.SHELL = previous;
-		}
+	it("uses zsh for a shell that does not take sh-style commands", () => {
+		expect(resolveLoginShell("/opt/homebrew/bin/nu")).toBe("/bin/zsh");
+		expect(resolveLoginShell("/usr/local/bin/xonsh")).toBe("/bin/zsh");
+	});
+
+	it("uses zsh when the account's shell is unknown or not a path", () => {
+		expect(resolveLoginShell(null)).toBe("/bin/zsh");
+		expect(resolveLoginShell(undefined)).toBe("/bin/zsh");
+		expect(resolveLoginShell("  ")).toBe("/bin/zsh");
+		expect(resolveLoginShell("zsh")).toBe("/bin/zsh");
+	});
+});
+
+describe("detectLoginShell", () => {
+	it("returns an absolute path to a supported shell", () => {
+		const shell = detectLoginShell();
+		expect(shell.startsWith("/")).toBe(true);
+		expect(resolveLoginShell(shell)).toBe(shell);
 	});
 });

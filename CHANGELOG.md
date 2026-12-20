@@ -28,6 +28,7 @@ Entries are grouped by date rather than by version.
 ### Removed
 
 -   Linux support, and everything that read or wrote the crontab: the managed block, the damaged-block error, and the check for a `crontab` binary
+-   The **Login shell** setting. Jobs always run under the shell your account logs in with, or under zsh when that shell cannot take `sh`-style commands (nushell, for example)
 -   The custom cron expression field and the `@` macros
 
 ### Security

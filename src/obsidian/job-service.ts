@@ -154,7 +154,7 @@ export class JobService {
 		}
 
 		try {
-			this.loginShell = detectLoginShell(this.plugin.settings.loginShellOverride);
+			this.loginShell = detectLoginShell();
 
 			await ensureJobFolders(this.paths);
 			await this.writeRunner();
@@ -510,12 +510,7 @@ export class JobService {
 		Object.assign(this.plugin.settings, patch);
 		await this.persistSettings();
 
-		if ("loginShellOverride" in patch) {
-			this.loginShell = detectLoginShell(this.plugin.settings.loginShellOverride);
-			this.resolvedPath = null;
-			void this.probeLoginShellPath();
-		}
-		if ("loginShellOverride" in patch || "extraPath" in patch || "logMaxBytes" in patch) {
+		if ("extraPath" in patch || "logMaxBytes" in patch) {
 			await this.writeRunner();
 		}
 		if ("ignoredFolders" in patch || "ignoredFiles" in patch) {

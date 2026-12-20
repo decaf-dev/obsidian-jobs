@@ -24,7 +24,6 @@ describe("sanitizeSettings", () => {
 		const stored: JobsSettings = {
 			version: 2,
 			jobs: [job],
-			loginShellOverride: "/opt/homebrew/bin/fish",
 			extraPath: ["/opt/homebrew/bin"],
 			logMaxBytes: 2048,
 			backgroundPriority: true,
@@ -61,7 +60,8 @@ describe("sanitizeSettings", () => {
 	it("falls back field by field", () => {
 		const settings = sanitizeSettings({
 			jobs: "none",
-			loginShellOverride: "   ",
+			// A setting from an earlier version: ignored, not carried along.
+			loginShellOverride: "/opt/homebrew/bin/fish",
 			extraPath: ["/ok", 3, null],
 			logMaxBytes: -5,
 			backgroundPriority: "yes",

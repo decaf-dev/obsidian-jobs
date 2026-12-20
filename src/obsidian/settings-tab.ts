@@ -10,7 +10,6 @@ import { fileUrl, getJobPaths } from "./vault-paths";
 
 /** Keys handled by getControlValue / setControlValue below. */
 type ControlKey =
-	| "loginShellOverride"
 	| "extraPath"
 	| "logMaxBytes"
 	| "backgroundPriority"
@@ -46,8 +45,6 @@ export class JobsSettingTab extends PluginSettingTab {
 	getControlValue(key: string): unknown {
 		const settings = this.plugin.settings;
 		switch (key as ControlKey) {
-			case "loginShellOverride":
-				return settings.loginShellOverride ?? "";
 			case "extraPath":
 				return settings.extraPath.join(":");
 			case "logMaxBytes":
@@ -66,11 +63,6 @@ export class JobsSettingTab extends PluginSettingTab {
 	async setControlValue(key: string, value: unknown): Promise<void> {
 		const service = this.plugin.service;
 		switch (key as ControlKey) {
-			case "loginShellOverride": {
-				const shell = String(value).trim();
-				await service.updateSettings({ loginShellOverride: shell === "" ? null : shell });
-				return;
-			}
 			case "extraPath":
 				await service.updateSettings({
 					extraPath: String(value)
@@ -177,15 +169,6 @@ export class JobsSettingTab extends PluginSettingTab {
 				type: "group",
 				heading: "Environment",
 				items: [
-					{
-						name: "Login shell",
-						desc: "Shell used to run your scripts. Leave empty to use the shell this account logs in with.",
-						control: {
-							type: "text",
-							key: "loginShellOverride" satisfies ControlKey,
-							defaultValue: "",
-						},
-					},
 					{
 						name: "Extra PATH entries",
 						desc: "Colon-separated directories prepended to PATH. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a scheduled job.",

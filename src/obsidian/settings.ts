@@ -38,8 +38,6 @@ export interface Job {
 export interface JobsSettings {
 	version: 2;
 	jobs: Job[];
-	/** Overrides the detected login shell when set. */
-	loginShellOverride: string | null;
 	/** Prepended to PATH inside the runner. */
 	extraPath: string[];
 	logMaxBytes: number;
@@ -54,7 +52,6 @@ export interface JobsSettings {
 export const DEFAULT_SETTINGS: JobsSettings = {
 	version: 2,
 	jobs: [],
-	loginShellOverride: null,
 	extraPath: [],
 	logMaxBytes: 1024 * 1024,
 	backgroundPriority: false,
@@ -139,13 +136,11 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		jobs.push(job);
 	}
 
-	const shell = typeof value.loginShellOverride === "string" ? value.loginShellOverride.trim() : "";
 	const logMaxBytes = value.logMaxBytes;
 
 	return {
 		version: 2,
 		jobs,
-		loginShellOverride: shell === "" ? null : shell,
 		extraPath: stringList(value.extraPath),
 		logMaxBytes:
 			typeof logMaxBytes === "number" && Number.isFinite(logMaxBytes) && logMaxBytes >= 1024
