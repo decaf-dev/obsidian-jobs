@@ -200,7 +200,7 @@ export class JobsSettingTab extends PluginSettingTab {
 						control: {
 							type: "toggle",
 							key: "backgroundPriority" satisfies ControlKey,
-							defaultValue: false,
+							defaultValue: true,
 						},
 					},
 				],

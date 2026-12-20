@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: JobsSettings = {
 	jobs: [],
 	extraPath: [],
 	logMaxBytes: 1024 * 1024,
-	backgroundPriority: false,
+	backgroundPriority: true,
 	ignoredFolders: [],
 	ignoredFiles: [],
 };
@@ -146,7 +146,9 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 			typeof logMaxBytes === "number" && Number.isFinite(logMaxBytes) && logMaxBytes >= 1024
 				? Math.floor(logMaxBytes)
 				: DEFAULT_SETTINGS.logMaxBytes,
-		backgroundPriority: value.backgroundPriority === true,
+		// On unless it was switched off: anything that is not a plain false,
+		// a missing value included, takes the default.
+		backgroundPriority: value.backgroundPriority !== false,
 		ignoredFolders: stringList(value.ignoredFolders),
 		ignoredFiles: stringList(value.ignoredFiles),
 	};

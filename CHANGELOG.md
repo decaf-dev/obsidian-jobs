@@ -22,7 +22,7 @@ Entries are grouped by date rather than by version.
 -   **Scheduled jobs can reach a vault in Desktop, Documents, Downloads or iCloud Drive.** macOS refuses a job started as a plain shell in those folders, with no prompt and no error. Scheduled runs now start through a small helper app, built on your Mac the first time the plugin loads, which macOS treats as an app of its own and asks about by name. The question is asked when you enable your first job rather than at the job's first run
 -   A warning at the top of the settings tab when macOS is refusing scheduled runs, with where to change it, and a **Check folder access** button that asks again
 -   **Also run at login** on each job, and an **Only at login** schedule, in place of the `@reboot` macro
--   **Run at background priority**, which asks macOS to treat scheduled runs as background work
+-   **Run at background priority**, on by default, which asks macOS to treat scheduled runs as background work so a heavy job gives way to whatever you are doing
 -   A per-job error when launchd will not load a job, for example because it is switched off under Login Items
 -   Jobs left behind by a vault that has since been moved or deleted are unloaded and removed the next time the plugin loads
 

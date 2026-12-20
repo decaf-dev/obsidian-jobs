@@ -26,7 +26,7 @@ describe("sanitizeSettings", () => {
 			jobs: [job],
 			extraPath: ["/opt/homebrew/bin"],
 			logMaxBytes: 2048,
-			backgroundPriority: true,
+			backgroundPriority: false,
 			ignoredFolders: ["lib"],
 			ignoredFiles: ["_shared.sh"],
 		};
@@ -68,6 +68,13 @@ describe("sanitizeSettings", () => {
 			ignoredFolders: "lib",
 		});
 		expect(settings).toEqual({ ...DEFAULT_SETTINGS, extraPath: ["/ok"] });
+	});
+
+	it("runs jobs at background priority unless that was switched off", () => {
+		expect(DEFAULT_SETTINGS.backgroundPriority).toBe(true);
+		expect(sanitizeSettings({}).backgroundPriority).toBe(true);
+		expect(sanitizeSettings({ backgroundPriority: "no" }).backgroundPriority).toBe(true);
+		expect(sanitizeSettings({ backgroundPriority: false }).backgroundPriority).toBe(false);
 	});
 });
 
