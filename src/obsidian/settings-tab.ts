@@ -7,6 +7,7 @@ import JobList from "../svelte/JobList.svelte";
 import PathList from "../svelte/PathList.svelte";
 import type JobsPlugin from "../main";
 import { createJobStore } from "../svelte/store.svelte";
+import { ConfirmModal } from "./confirm-modal";
 import { fileUrl, getJobPaths } from "./vault-paths";
 
 /** Keys handled by getControlValue / setControlValue below. */
@@ -132,6 +133,17 @@ export class JobsSettingTab extends PluginSettingTab {
 				heading: "Jobs folder",
 				items: [
 					{
+						name: "Rescan jobs folder",
+						desc: "The jobs folder is watched, so a new or removed script normally shows up on its own. Use this if one has not, or to try again with a job that macOS refused to load.",
+						render: (setting: Setting) => {
+							setting.addButton((button) =>
+								button
+									.setButtonText("Rescan")
+									.onClick(() => void service.rescan())
+							);
+						},
+					},
+					{
 						name: "Open jobs folder",
 						desc: jobsFolder ?? "Unavailable for this vault.",
 						render: (setting: Setting) => {
@@ -170,15 +182,6 @@ export class JobsSettingTab extends PluginSettingTab {
 				heading: "Running",
 				items: [
 					{
-						name: "Run at background priority",
-						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected. Changing this reloads every enabled job in launchd. A job that is running at the time finishes first, and is reloaded within a minute after.",
-						control: {
-							type: "toggle",
-							key: "backgroundPriority" satisfies ControlKey,
-							defaultValue: true,
-						},
-					},
-					{
 						name: "Extra PATH entries",
 						desc: "Colon-separated folders searched before anything else on PATH. A leading ~ stands for your home folder. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a job.",
 						control: {
@@ -205,6 +208,15 @@ export class JobsSettingTab extends PluginSettingTab {
 							step: "any",
 						},
 					},
+					{
+						name: "Run at background priority",
+						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected. Changing this reloads every enabled job in launchd. A job that is running at the time finishes first, and is reloaded within a minute after.",
+						control: {
+							type: "toggle",
+							key: "backgroundPriority" satisfies ControlKey,
+							defaultValue: true,
+						},
+					},
 				],
 			},
 			{
@@ -224,17 +236,6 @@ export class JobsSettingTab extends PluginSettingTab {
 						},
 					},
 					{
-						name: "Rescan jobs folder",
-						desc: "The jobs folder is watched, so a new or removed script normally shows up on its own. Use this if one has not, or to try again with a job that macOS refused to load.",
-						render: (setting: Setting) => {
-							setting.addButton((button) =>
-								button
-									.setButtonText("Rescan")
-									.onClick(() => void service.rescan())
-							);
-						},
-					},
-					{
 						name: "Remove all managed jobs",
 						desc: "Turns every job off, then unloads this vault's jobs from launchd and deletes their files from LaunchAgents. Nothing else in that folder is touched.",
 						render: (setting: Setting) => {
@@ -242,7 +243,15 @@ export class JobsSettingTab extends PluginSettingTab {
 								button
 									.setButtonText("Remove all")
 									.setDestructive()
-									.onClick(() => void service.removeAllManagedJobs())
+									.onClick(() =>
+										new ConfirmModal(this.app, {
+											title: "Remove all managed jobs?",
+											message:
+												"Every job is turned off, and this vault's jobs are unloaded from launchd and deleted from LaunchAgents. Your scripts are not touched. To schedule a job again, turn it back on.",
+											confirmText: "Remove all",
+											onConfirm: () => void service.removeAllManagedJobs(),
+										}).open()
+									)
 							);
 						},
 					},
