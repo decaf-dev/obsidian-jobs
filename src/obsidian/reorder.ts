@@ -30,3 +30,35 @@ export function moveJob(
 	next.splice(to, 0, job);
 	return next;
 }
+
+/**
+ * The same move, for a list shown with some of its jobs left out.
+ *
+ * `toIndex` is a position among the jobs `isShown` accepts, which is the only
+ * numbering the screen has. The jobs shown are reordered among themselves and
+ * put back into the slots they already filled, so every job not shown stays
+ * at exactly the index it had and comes back there when it is shown again.
+ */
+export function moveShownJob(
+	jobs: readonly Job[],
+	isShown: (job: Job) => boolean,
+	id: string,
+	toIndex: number
+): Job[] | null {
+	const slots: number[] = [];
+	jobs.forEach((job, index) => {
+		if (isShown(job)) slots.push(index);
+	});
+	const reordered = moveJob(
+		slots.map((slot) => jobs[slot]),
+		id,
+		toIndex
+	);
+	if (reordered === null) return null;
+
+	const next = [...jobs];
+	slots.forEach((slot, position) => {
+		next[slot] = reordered[position];
+	});
+	return next;
+}

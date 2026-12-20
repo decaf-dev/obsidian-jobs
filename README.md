@@ -14,7 +14,7 @@ Put your shell scripts in the `jobs` folder inside your vault's config folder:
 <your vault>/.obsidian/jobs/
 ```
 
-The plugin picks up every `.sh` file it finds there, **including the ones in subfolders**, and lists them under **Settings > Jobs**. A newly discovered script starts out **disabled**, so nothing runs until you choose a schedule and turn it on. Enabling a job loads it into launchd; disabling it unloads it again.
+The plugin picks up every `.sh` file it finds there, **including the ones in subfolders**, and lists them under **Settings > Jobs**. A newly discovered script starts out **disabled**, so nothing runs until you choose a schedule and turn it on. Enabling a job loads it into launchd; disabling it unloads it again. To make jobs of only some of the scripts, pick them under [**Include files**](#choosing-which-scripts-are-jobs).
 
 ```
 <your vault>/.obsidian/jobs/
@@ -69,26 +69,28 @@ Subfolders are scanned up to eight levels deep. A few things are skipped:
 
 -   `logs/`, `locks/` and `_runner.sh` at the **top level**, which are the plugin's own. The same names further down are yours, so `backup/logs/rotate.sh` is picked up like anything else
 -   anything whose name starts with a `.`, at any depth
--   whatever the two ignore settings match
 
 Symlinked folders are followed, and a link pointing back at a folder above it is recognised rather than walked in circles.
 
-#### Ignoring folders and files
+#### Choosing which scripts are jobs
 
-**Ignored folders** and **Ignored files** in the settings are comma-separated lists. An entry decides how much it matches by whether it contains a slash:
+Every script is a job until you say otherwise. **Include files**, under **Jobs folder** in the settings, is a dropdown of the `.sh` files the scan found. Pick one and it goes on a list shown under the setting, and from then on **only the scripts on that list are jobs**: every other script leaves the job list, the command palette and launchd, enabled or not. The **×** beside an entry takes it off again, and taking the last one off goes back to every script being a job.
 
-| Setting | Entry | Skips | Leaves alone |
-| --- | --- | --- | --- |
-| Ignored folders | `lib` | `lib/`, `backup/lib/`, `a/b/lib/` | a file called `lib` |
-| Ignored folders | `archive/2024` | `archive/2024/` and everything under it | `archive/2025/`, `backup/archive/2024/` |
-| Ignored files | `_shared.sh` | `_shared.sh`, `tools/_shared.sh` | a folder called `_shared.sh` |
-| Ignored files | `tools/wip.sh` | exactly `tools/wip.sh` | `other/wip.sh`, `a/tools/wip.sh` |
+| Include files | Jobs |
+| --- | --- |
+| nothing picked | every script in the jobs folder |
+| `nightly-backup.sh` | `nightly-backup.sh` only |
+| `nightly-backup.sh`, `backup/nightly-sync.sh` | those two, and not `lib/_shared.sh` |
 
-Matching ignores case, so `Lib` and `lib` are the same entry.
+An entry is the script's whole path inside the jobs folder, so picking `backup/nightly-sync.sh` does not include another `nightly-sync.sh` somewhere else.
 
-Ignoring a folder that holds an **enabled** job unloads that job and marks it as excluded. The job itself is kept, with its name and schedule, and comes back the moment you remove the entry.
+A script that is left out is only hidden. Its name, schedule and enable toggle are kept, and come back as they were when you include it again — so including a script whose job was enabled puts it straight back on its schedule, and a notice says so. A script added to the folder while others are picked shows up in the dropdown, not in the job list.
 
-A folder the plugin cannot read stops the scan rather than being treated as empty — an unreadable folder and a folder whose scripts have all been deleted look the same from the outside, and acting on the second reading would silently unschedule your jobs. The error names the folder; add it to **Ignored folders** to skip past it.
+If an included script is deleted, its entry stays on the list marked **Not in the jobs folder** until you take it off. If it is moved to another folder, the entry follows it, by the same rule as [the job does](#moving-a-script).
+
+A folder the plugin cannot read stops the scan rather than being treated as empty — an unreadable folder and a folder whose scripts have all been deleted look the same from the outside, and acting on the second reading would silently unschedule your jobs. The error names the folder, and **Include files** still offers the scripts the scan could reach. Once it lists scripts and none of them are in that folder, the scan steps past it instead, and any job whose script is in that folder is kept as it is until the folder can be read again.
+
+Upgrading from a version with **Ignored folders** and **Ignored files** does not carry those lists over. They are deleted from the settings, every job is turned off and unloaded from launchd, and **Include files** starts empty. Names and schedules are kept: turn on the jobs you want, and pick scripts to leave the rest out.
 
 ### Moving a script
 
@@ -191,7 +193,7 @@ Treat `.obsidian/jobs` and everything under it as trusted code, the same way you
 
 **Folder access granted to the helper app is not limited to this plugin.** The helper runs the script it is told to run, and any program running as you can tell it to. Granting it your Desktop folder therefore means that anything already running on your Mac under your account could read that folder by going through it. That is the same exposure as granting the folder to a terminal app, and narrower than the Full Disk Access people often give `cron` — but it is real, and keeping the vault outside the guarded folders avoids it entirely.
 
-**The ignore lists are convenience, not a boundary.** They keep scripts out of the job list and out of launchd. They are not a sandbox, and they do nothing about a script you run some other way.
+**Include files is convenience, not a boundary.** It keeps scripts out of the job list and out of launchd. It is not a sandbox, and it does nothing about a script you run some other way.
 
 ---
 
@@ -235,7 +237,7 @@ node --version
 
     For a one-off production build, run `bun run build`.
 
-   Run the test suite with `bun test`. It covers the schedule model, the launchd property lists, the helper app and its launch script, the settings loader, the folder scan and its ignore rules, job reconciliation, per-job diagnostics, and the generated runner script end to end. On macOS a few of the tests build a throwaway copy of the helper app in a temp folder; nothing is loaded into launchd.
+   Run the test suite with `bun test`. It covers the schedule model, the launchd property lists, the helper app and its launch script, the settings loader, the folder scan and the include list, job reconciliation, per-job diagnostics, and the generated runner script end to end. On macOS a few of the tests build a throwaway copy of the helper app in a temp folder; nothing is loaded into launchd.
 
 3. Link `dist/` into your vault so Obsidian can load the plugin. The folder name must match the `id` in `manifest.json`:
 

@@ -33,14 +33,7 @@ describe("getJobDiagnostics", () => {
 		expect(isSchedulable(job(), script())).toBe(true);
 	});
 
-	it("says a script is ignored rather than missing", () => {
-		const diagnostics = getJobDiagnostics(job({ missing: true }), undefined, true);
-		expect(diagnostics).toHaveLength(1);
-		expect(diagnostics[0].message).toMatch(/ignore settings/);
-		expect(isSchedulable(job({ missing: true }), undefined, true)).toBe(false);
-	});
-
-	it("still says missing when nothing is ignoring it", () => {
+	it("says a script is missing when the scan did not find it", () => {
 		const diagnostics = getJobDiagnostics(job({ missing: true }), undefined);
 		expect(diagnostics[0].message).toMatch(/not found/);
 	});

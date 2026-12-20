@@ -1,13 +1,19 @@
 import { Notice, Plugin } from "obsidian";
 import { JobService } from "./obsidian/job-service";
 import { fileUrl } from "./obsidian/vault-paths";
-import { DEFAULT_SETTINGS, sanitizeSettings } from "./obsidian/settings";
+import { DEFAULT_SETTINGS, isFromBeforeIncludeFiles, sanitizeSettings } from "./obsidian/settings";
 import type { JobsSettings } from "./obsidian/settings";
 import { JobsSettingTab } from "./obsidian/settings-tab";
 
 export default class JobsPlugin extends Plugin {
 	settings: JobsSettings = { ...DEFAULT_SETTINGS };
 	service!: JobService;
+	/**
+	 * `data.json` came from a version with the ignore lists. Its jobs were all
+	 * turned off when it was read, and the service unloads them from launchd
+	 * when it starts. See `isFromBeforeIncludeFiles`.
+	 */
+	upgradedFromIgnoreLists = false;
 
 	/**
 	 * onunload fires on app quit as well as on a real disable. Jobs are meant
@@ -74,7 +80,16 @@ export default class JobsPlugin extends Plugin {
 	async loadSettings() {
 		// data.json is a file the user can edit and a synced vault can deliver,
 		// so it is read as untrusted rather than cast to the settings type.
-		this.settings = sanitizeSettings(await this.loadData());
+		const stored: unknown = await this.loadData();
+		this.settings = sanitizeSettings(stored);
+		this.upgradedFromIgnoreLists = isFromBeforeIncludeFiles(stored);
+		if (this.upgradedFromIgnoreLists) {
+			// Written back at once, so the ignore lists are gone from data.json
+			// and the jobs it holds are off even if the plugin stops before
+			// anything else saves. A failed write is tried again on the next
+			// load, which reads the same old file.
+			await this.saveSettings().catch(() => undefined);
+		}
 	}
 
 	async saveSettings() {

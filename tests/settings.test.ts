@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { DEFAULT_SCHEDULE } from "../src/obsidian/schedule";
-import { DEFAULT_SETTINGS, isSafeJobId, sanitizeSettings } from "../src/obsidian/settings";
+import {
+	DEFAULT_SETTINGS,
+	isFromBeforeIncludeFiles,
+	isSafeJobId,
+	sanitizeSettings,
+} from "../src/obsidian/settings";
 import type { Job, JobsSettings } from "../src/obsidian/settings";
 
 const job: Job = {
@@ -27,8 +32,7 @@ describe("sanitizeSettings", () => {
 			extraPath: ["/opt/homebrew/bin"],
 			logMaxBytes: 2048,
 			backgroundPriority: false,
-			ignoredFolders: ["lib"],
-			ignoredFiles: ["_shared.sh"],
+			includedFiles: ["backup.sh", "tools/sync.sh"],
 		};
 		expect(sanitizeSettings(stored)).toEqual(stored);
 	});
@@ -65,9 +69,61 @@ describe("sanitizeSettings", () => {
 			extraPath: ["/ok", 3, null],
 			logMaxBytes: -5,
 			backgroundPriority: "yes",
-			ignoredFolders: "lib",
+			includedFiles: "backup.sh",
 		});
 		expect(settings).toEqual({ ...DEFAULT_SETTINGS, extraPath: ["/ok"] });
+	});
+
+	it("normalises the include list, and drops what could not name a script in the jobs folder", () => {
+		const settings = sanitizeSettings({
+			includedFiles: ["./backup.sh", "tools//sync.sh", "backup.sh", "../outside.sh", "", 7],
+		});
+		expect(settings.includedFiles).toEqual(["backup.sh", "tools/sync.sh"]);
+	});
+
+	it("turns every job off in settings from a version with the ignore lists, and drops the lists", () => {
+		const settings = sanitizeSettings({
+			jobs: [
+				job,
+				{ ...job, id: "sync-sh-a1b2c3", fileName: "tools/sync.sh", enabled: false },
+				// Kept out by the ignore lists, and enabled before that.
+				{ ...job, id: "shared-sh-d4e5f6", fileName: "lib/_shared.sh", missing: true },
+			],
+			ignoredFolders: ["lib"],
+			ignoredFiles: [],
+		});
+		expect(settings.jobs.map((entry) => entry.enabled)).toEqual([false, false, false]);
+		// Names and schedules are kept for when the user turns a job back on.
+		expect(settings.jobs[0]).toEqual({ ...job, enabled: false });
+		expect(settings.includedFiles).toEqual([]);
+		expect(settings).not.toHaveProperty("ignoredFolders");
+		expect(settings).not.toHaveProperty("ignoredFiles");
+	});
+
+	it("turns every job off even when the earlier version ignored nothing", () => {
+		const settings = sanitizeSettings({ jobs: [job], ignoredFolders: [], ignoredFiles: [] });
+		expect(settings.includedFiles).toEqual([]);
+		expect(settings.jobs[0].enabled).toBe(false);
+	});
+
+	it("tells settings from before Include files apart from later ones", () => {
+		expect(isFromBeforeIncludeFiles({ jobs: [], ignoredFolders: [], ignoredFiles: [] })).toBe(true);
+		expect(isFromBeforeIncludeFiles({ ignoredFiles: ["a.sh"] })).toBe(true);
+		expect(isFromBeforeIncludeFiles({ jobs: [], includedFiles: [] })).toBe(false);
+		expect(isFromBeforeIncludeFiles({ includedFiles: [], ignoredFolders: ["lib"] })).toBe(false);
+		expect(isFromBeforeIncludeFiles({})).toBe(false);
+		expect(isFromBeforeIncludeFiles(null)).toBe(false);
+	});
+
+	it("leaves an include list alone once there is one", () => {
+		const settings = sanitizeSettings({
+			jobs: [job, { ...job, id: "sync-sh-a1b2c3", fileName: "tools/sync.sh" }],
+			includedFiles: ["tools/sync.sh"],
+			// Left behind by a hand edit or a sync from an older copy.
+			ignoredFiles: ["tools/sync.sh"],
+		});
+		expect(settings.includedFiles).toEqual(["tools/sync.sh"]);
+		expect(settings.jobs.every((entry) => entry.enabled)).toBe(true);
 	});
 
 	it("runs jobs at background priority unless that was switched off", () => {

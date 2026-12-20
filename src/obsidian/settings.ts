@@ -1,3 +1,4 @@
+import { sanitizeIncludeList } from "./include-rules";
 import { DEFAULT_SCHEDULE, validateSchedule } from "./schedule";
 import type { Schedule } from "./schedule";
 
@@ -28,9 +29,8 @@ export interface Job {
 	enabled: boolean;
 	/**
 	 * The script is not in the scan's results. Reconciliation deletes a job
-	 * whose script is genuinely gone, so after a scan this means the ignore
-	 * settings are excluding a file that is still on disk. It can also be true
-	 * for a job read from `data.json` before the first scan has run.
+	 * whose script is gone, so no job comes out of a scan like this: it is true
+	 * only for one read from `data.json` that no scan has looked at yet.
 	 */
 	missing: boolean;
 }
@@ -43,10 +43,13 @@ export interface JobsSettings {
 	logMaxBytes: number;
 	/** Asks launchd to treat scheduled runs as background work. */
 	backgroundPriority: boolean;
-	/** Folders inside the jobs folder that the scan does not descend into. */
-	ignoredFolders: string[];
-	/** Scripts the scan does not turn into jobs. */
-	ignoredFiles: string[];
+	/**
+	 * The scripts that are jobs, as paths relative to the jobs folder. Empty
+	 * means every script. A job whose script is left out keeps its entry in
+	 * `jobs`, so its name and schedule survive, but it is not listed and not
+	 * scheduled. See `include-rules.ts`.
+	 */
+	includedFiles: string[];
 }
 
 export const DEFAULT_SETTINGS: JobsSettings = {
@@ -55,8 +58,7 @@ export const DEFAULT_SETTINGS: JobsSettings = {
 	extraPath: [],
 	logMaxBytes: 1024 * 1024,
 	backgroundPriority: true,
-	ignoredFolders: [],
-	ignoredFiles: [],
+	includedFiles: [],
 };
 
 export const JOBS_FOLDER_NAME = "jobs";
@@ -118,6 +120,23 @@ function sanitizeJob(input: unknown): Job | null {
 }
 
 /**
+ * Whether `data.json` was written by a version from before Include files,
+ * which saved the two ignore lists, empty or not, and had no include list.
+ *
+ * Nothing is carried over from such a file. Every job is turned off, the old
+ * lists are dropped, and the caller saves the result straight away and unloads
+ * the vault's jobs from launchd, so the user starts from a job list where
+ * nothing runs until they turn it on. Working out which scripts the old lists
+ * meant to keep out could guess wrong, and a wrong guess here would put a
+ * script on a schedule nobody chose for it.
+ */
+export function isFromBeforeIncludeFiles(stored: unknown): boolean {
+	if (typeof stored !== "object" || stored === null) return false;
+	if ("includedFiles" in stored) return false;
+	return "ignoredFolders" in stored || "ignoredFiles" in stored;
+}
+
+/**
  * Turns whatever `data.json` holds into settings the rest of the plugin can
  * rely on. Anything unreadable falls back to its default, field by field, so
  * one bad value does not discard the rest.
@@ -136,6 +155,10 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		jobs.push(job);
 	}
 
+	if (isFromBeforeIncludeFiles(stored)) {
+		for (const job of jobs) job.enabled = false;
+	}
+
 	const logMaxBytes = value.logMaxBytes;
 
 	return {
@@ -149,7 +172,6 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		// On unless it was switched off: anything that is not a plain false,
 		// a missing value included, takes the default.
 		backgroundPriority: value.backgroundPriority !== false,
-		ignoredFolders: stringList(value.ignoredFolders),
-		ignoredFiles: stringList(value.ignoredFiles),
+		includedFiles: sanitizeIncludeList(value.includedFiles),
 	};
 }

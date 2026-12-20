@@ -22,20 +22,18 @@ export interface ReconcileResult {
  * and one discovery, which would otherwise throw away the name and schedule the
  * user gave it — the re-link pass runs first for exactly that reason.
  *
- * `isIgnored` is what keeps the deletion rule honest. A scan leaves out both
- * the scripts that are gone and the scripts the ignore settings exclude, and
- * only the first kind is actually missing. Deleting the second would mean
- * adding a folder to the ignore list silently destroyed the names and schedules
- * of everything inside it, and taking it back out would return bare defaults.
- * So an ignored job is kept and marked missing, as before.
+ * `newId` is injected so this stays pure and testable.
  *
- * `newId` and `isIgnored` are injected so this stays pure and testable.
+ * `unobserved` names the paths the scan did not look at, such as a folder it
+ * could not read and stepped past. A job there is kept exactly as it is: it is
+ * not dropped, and it is not taken for a script that moved, since a script of
+ * the same name turning up elsewhere says nothing about one nobody could see.
  */
 export function reconcileJobs(
 	jobs: readonly Job[],
 	filePaths: readonly string[],
 	newId: (fileName: string) => string,
-	isIgnored: (fileName: string) => boolean = () => false
+	unobserved: (fileName: string) => boolean = () => false
 ): ReconcileResult {
 	const present = new Set(filePaths);
 	let changed = false;
@@ -57,7 +55,7 @@ export function reconcileJobs(
 	// nothing is deleted until the re-link pass has had a look.
 	const orphansByName = new Map<string, Job[]>();
 	for (const job of kept) {
-		if (present.has(job.fileName)) continue;
+		if (present.has(job.fileName) || unobserved(job.fileName)) continue;
 		push(orphansByName, baseName(job.fileName), job);
 	}
 
@@ -97,10 +95,14 @@ export function reconcileJobs(
 		}
 
 		const missing = !present.has(job.fileName);
-		if (missing && !isIgnored(job.fileName)) {
-			// The script is not on disk and nothing is hiding it, so the job
-			// describes a file that no longer exists. Its launchd agent goes with
-			// it, because the caller syncs from this list.
+		if (missing && unobserved(job.fileName)) {
+			next.push(job);
+			continue;
+		}
+		if (missing) {
+			// The script is not on disk, so the job describes a file that no
+			// longer exists. Its launchd agent goes with it, because the caller
+			// syncs from this list.
 			removed.push(job);
 			changed = true;
 			continue;

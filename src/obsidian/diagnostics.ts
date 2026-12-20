@@ -120,11 +120,7 @@ export function getEnvironmentDiagnostics(status: EnvironmentStatus): Diagnostic
  * Problems with one job. An error here means the job cannot be scheduled;
  * a warning is worth showing but does not block.
  */
-export function getJobDiagnostics(
-	job: Job,
-	script: ScriptInfo | undefined,
-	ignored = false
-): Diagnostic[] {
+export function getJobDiagnostics(job: Job, script: ScriptInfo | undefined): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 
 	// Ahead of everything else: a job pointing outside the jobs folder is never
@@ -134,17 +130,6 @@ export function getJobDiagnostics(
 			level: "error",
 			message: "This job's script path is not inside the jobs folder.",
 			detail: `${job.fileName} was not found by a scan, so it was written into data.json by hand or by whatever syncs your vault. Remove the job.`,
-		});
-		return diagnostics;
-	}
-
-	// Checked before the missing case: an ignored script is still on disk, and
-	// telling the user to put it back would send them looking for nothing.
-	if (ignored) {
-		diagnostics.push({
-			level: "error",
-			message: "This script is excluded by your ignore settings.",
-			detail: "Take it out of the ignored folders or ignored files to schedule it again.",
 		});
 		return diagnostics;
 	}
@@ -208,7 +193,7 @@ export function getJobDiagnostics(
  * `enabled` is the user's intent; this is the derived answer that accounts for
  * a missing script, a bad schedule or a file that cannot be executed.
  */
-export function isSchedulable(job: Job, script: ScriptInfo | undefined, ignored = false): boolean {
+export function isSchedulable(job: Job, script: ScriptInfo | undefined): boolean {
 	if (!job.enabled) return false;
-	return !getJobDiagnostics(job, script, ignored).some((d) => d.level === "error");
+	return !getJobDiagnostics(job, script).some((d) => d.level === "error");
 }

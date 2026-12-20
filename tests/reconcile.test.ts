@@ -50,22 +50,7 @@ describe("reconcileJobs", () => {
 		expect(result.changed).toBe(true);
 	});
 
-	it("keeps a job whose script is only excluded by the ignore settings", () => {
-		const result = reconcileJobs(
-			[job({ fileName: "lib/backup.sh", enabled: true, schedule: { kind: "minutes", every: 5 } })],
-			[],
-			ids,
-			(fileName) => fileName === "lib/backup.sh"
-		);
-		expect(result.removed).toHaveLength(0);
-		expect(result.jobs[0]).toMatchObject({
-			missing: true,
-			enabled: true,
-			schedule: { kind: "minutes", every: 5 },
-		});
-	});
-
-	it("restores an un-ignored job with its name and schedule intact", () => {
+	it("restores a job marked missing with its name and schedule intact", () => {
 		const result = reconcileJobs(
 			[job({ fileName: "lib/backup.sh", name: "Nightly", missing: true, enabled: true })],
 			["lib/backup.sh"],
@@ -258,5 +243,32 @@ describe("makeJobId", () => {
 		expect(makeJobId("a".repeat(47) + "/b.sh", () => "k3f9d2")).toBe(
 			"a".repeat(47) + "-k3f9d2"
 		);
+	});
+});
+
+describe("reconcileJobs with paths the scan did not look at", () => {
+	const inArchive = (fileName: string) => fileName.startsWith("archive/");
+
+	it("keeps a job under a folder the scan stepped past, exactly as it was", () => {
+		const hidden = job({ fileName: "archive/old.sh", name: "Old", enabled: true });
+		const result = reconcileJobs([job({ fileName: "top.sh" }), hidden], ["top.sh"], ids, inArchive);
+
+		expect(result.jobs).toEqual([job({ fileName: "top.sh" }), hidden]);
+		expect(result.removed).toEqual([]);
+		expect(result.changed).toBe(false);
+	});
+
+	it("does not take it for a script that moved to a folder the scan could read", () => {
+		const hidden = job({ fileName: "archive/backup.sh", name: "Old backup", enabled: true });
+		const result = reconcileJobs([hidden], ["tools/backup.sh"], ids, inArchive);
+
+		expect(result.moved).toEqual([]);
+		expect(result.jobs[0]).toEqual(hidden);
+		expect(result.added.map((entry) => [entry.fileName, entry.enabled])).toEqual([["tools/backup.sh", false]]);
+	});
+
+	it("still removes a job outside that folder whose script is gone", () => {
+		const result = reconcileJobs([job({ fileName: "gone.sh" })], [], ids, inArchive);
+		expect(result.removed.map((entry) => entry.fileName)).toEqual(["gone.sh"]);
 	});
 });

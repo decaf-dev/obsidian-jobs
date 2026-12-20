@@ -56,11 +56,23 @@
 
 	{#if store.views.length === 0}
 		<div class="jobs-empty">
-			<p>No scripts yet.</p>
-			<p class="jobs-empty-hint">
-				Put a shell script in the jobs folder, or any folder inside it, and it will show
-				up here, disabled until you give it a schedule and turn it on.
-			</p>
+			{#if store.includedFiles.length > 0}
+				<!-- The list is only empty with scripts picked when none of the
+				     picked ones is on disk, and putting another script in the
+				     folder would not change that. -->
+				<p>None of the included scripts were found.</p>
+				<p class="jobs-empty-hint">
+					Include files, under Jobs folder below, lists scripts that are no longer in
+					the jobs folder. Pick others there, or take them all off the list to include
+					every script.
+				</p>
+			{:else}
+				<p>No scripts yet.</p>
+				<p class="jobs-empty-hint">
+					Put a shell script in the jobs folder, or any folder inside it, and it will
+					show up here, disabled until you give it a schedule and turn it on.
+				</p>
+			{/if}
 			{#if folder}
 				<code>{folder}</code>
 			{/if}
