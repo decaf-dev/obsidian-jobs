@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Menu } from "obsidian";
+	import type { MenuItem } from "obsidian";
 	import type { JobService, JobView, RunHandle } from "../obsidian/job-service";
 	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
@@ -59,6 +60,19 @@
 	);
 
 	/**
+	 * Gives a checked menu item the state a screen reader announces. In
+	 * Obsidian's own menus `setChecked` only draws a check mark; native menus
+	 * get a real checkbox and never show this element. `dom` is not in
+	 * Obsidian's types, so it is left alone if it is ever missing.
+	 */
+	function markCheckable(item: MenuItem, checked: boolean) {
+		const dom: unknown = (item as unknown as { dom?: unknown }).dom;
+		if (!(dom instanceof HTMLElement)) return;
+		dom.setAttribute("role", "menuitemcheckbox");
+		dom.setAttribute("aria-checked", String(checked));
+	}
+
+	/**
 	 * Built on each open rather than kept, because whether Kill process is
 	 * offered depends on a run launchd may have started since the row was
 	 * last drawn, which only the job's lock can say.
@@ -106,14 +120,15 @@
 		}
 		if (offersRunAtLogin) {
 			menu.addSeparator();
-			menu.addItem((item) =>
+			menu.addItem((item) => {
 				item
 					.setTitle("Also run at login")
 					.setIcon("log-in")
 					.setChecked(job.runAtLogin)
 					.setDisabled(job.missing)
-					.onClick(() => void service.updateJob(job.id, { runAtLogin: !job.runAtLogin }))
-			);
+					.onClick(() => void service.updateJob(job.id, { runAtLogin: !job.runAtLogin }));
+				markCheckable(item, job.runAtLogin);
+			});
 		}
 		menu.addSeparator();
 		menu.addItem((item) =>
