@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-jobs",
-	"version": "0.7.0",
+	"version": "0.8.0",
 	"description": "Run shell scripts on a schedule with launchd, managed from your vault. macOS only.",
 	"main": "main.js",
 	"scripts": {
