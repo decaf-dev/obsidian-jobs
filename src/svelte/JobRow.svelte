@@ -299,7 +299,7 @@
 						bind:this={menuButton}
 						type="button"
 						class="clickable-icon"
-						aria-label="Actions"
+						aria-label="More options"
 						aria-haspopup="menu"
 						onclick={() => void openMenu()}
 					>
