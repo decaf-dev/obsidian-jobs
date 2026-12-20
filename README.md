@@ -277,6 +277,15 @@ The plugin to reload comes from the `id` field in `manifest.json`. If the folder
 
 Reloading is entirely optional. With no `.env`, or without the CLI installed, the build prints a short note once and carries on. Note that the CLI starts Obsidian if it is not already running.
 
+### Checking on a real Mac
+
+`bun run test` runs the plugin's launchd handling against a stand-in for `launchctl`. What only a real Mac can show is checked by hand before a release, in a development vault with one job enabled on **Every 5 minutes** and one on **Only at login**:
+
+1. **Login.** Log out and back in without opening Obsidian. The login job's log gains a run; the five-minute job keeps running on the clock.
+2. **Wake.** Sleep the Mac across a five-minute mark and wake it. The five-minute job runs once on wake, not once per missed slot.
+3. **Edit during a run.** Give a job a `sleep 120`, start it from launchd with `launchctl kickstart gui/$(id -u)/<label>`, and change its schedule. Its run finishes; the new schedule is in its file within a minute after.
+4. **Disable mid-start.** Disable the plugin while it is still loading. Nothing under this vault's label remains in `launchctl list` or `~/Library/LaunchAgents`.
+
 ### Releases
 
 The included [workflow](.github/workflows/release.yml) builds the plugin and attaches the files to a GitHub release whenever you push a tag.

@@ -1,0 +1,383 @@
+/**
+ * The service's lifecycle against a stand-in for launchd.
+ *
+ * Everything the service touches lives in a temporary folder: the vault, the
+ * LaunchAgents folder and the helper's folder. `launchctl` is replaced by a
+ * small model of launchd that holds loaded jobs in memory and answers `print`,
+ * `bootstrap`, `bootout` and `list` the way the real one does, so the real
+ * `installAgent`, `removeAgent` and `listOwnedLabels` run unchanged on top.
+ */
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import nodeFs from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+// The service uses window timers, and keeps its queue on the window. There is
+// no window outside Obsidian, so the global object stands in for it.
+(globalThis as unknown as { window: unknown }).window = globalThis;
+
+// --- a stand-in for launchd --------------------------------------------------
+
+interface LoadedJob {
+	running: boolean;
+}
+
+const launchd = new Map<string, LoadedJob>();
+const notices: string[] = [];
+let failBootstrap = false;
+let duringBootstrap: (() => void) | null = null;
+let scanFails = false;
+let helperFails = false;
+
+function labelOf(target: string): string {
+	return target.slice(target.lastIndexOf("/") + 1);
+}
+
+async function fakeRun(bin: string, args: readonly string[]) {
+	const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+	if (bin !== "/bin/launchctl") return { code: 1, stdout: "", stderr: "not available in tests" };
+	const [command, ...rest] = args;
+	switch (command) {
+		case "print": {
+			const job = launchd.get(labelOf(rest[0]));
+			if (job === undefined) return { code: 113, stdout: "", stderr: "Could not find service" };
+			return ok(`${rest[0]} = {\n\tstate = ${job.running ? "running" : "not running"}\n}\n`);
+		}
+		case "bootstrap": {
+			duringBootstrap?.();
+			if (failBootstrap) return { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" };
+			launchd.set(path.basename(rest[1], ".plist"), { running: false });
+			return ok();
+		}
+		case "bootout": {
+			const existed = launchd.delete(labelOf(rest[0]));
+			return existed ? ok() : { code: 3, stdout: "", stderr: "No such process" };
+		}
+		case "list":
+			return ok(["PID\tStatus\tLabel", ...[...launchd.keys()].map((label) => `-\t0\t${label}`)].join("\n"));
+		default:
+			return { code: 1, stdout: "", stderr: `unexpected ${command}` };
+	}
+}
+
+void mock.module("obsidian", () => ({
+	Notice: class {
+		constructor(text: string) {
+			notices.push(text);
+		}
+	},
+	// Immediate, so a requested sync is queued at once and `settle` sees it.
+	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel: () => undefined }),
+	FileSystemAdapter: class {
+		constructor(readonly basePath: string) {}
+		getBasePath() {
+			return this.basePath;
+		}
+	},
+}));
+
+void mock.module("../src/obsidian/exec", () => ({
+	run: fakeRun,
+	runSync: () => ({ code: 1, stdout: "", stderr: "" }),
+	CommandNotFoundError: class extends Error {},
+}));
+
+void mock.module("../src/obsidian/commands", () => ({
+	syncJobCommands: () => new Map(),
+	removeJobCommands: () => undefined,
+}));
+
+let root: string;
+// mock.module replaces a module's exports in place, so the originals are
+// copied out first.
+const realLaunchctl = { ...(await import("../src/obsidian/launchctl")) };
+void mock.module("../src/obsidian/launchctl", () => ({
+	...realLaunchctl,
+	launchAgentsDir: () => path.join(root, "LaunchAgents"),
+	// The real one unloads through a background shell and the real launchctl.
+	removeAgentsSync: (dir: string, _domain: string, prefix: string, extra: readonly string[] = []) => {
+		for (const name of nodeFs.existsSync(dir) ? nodeFs.readdirSync(dir) : []) {
+			if (name.startsWith(prefix)) nodeFs.rmSync(path.join(dir, name));
+		}
+		for (const label of [...launchd.keys()]) {
+			if (label.startsWith(prefix) || extra.includes(label)) launchd.delete(label);
+		}
+		return Promise.resolve();
+	},
+}));
+const realHelper = { ...(await import("../src/obsidian/helper-app")) };
+void mock.module("../src/obsidian/helper-app", () => ({
+	...realHelper,
+	getHelperPaths: () => realHelper.getHelperPaths(root),
+	ensureHelperApp: async (paths: { accessDir: string }) => {
+		await fs.mkdir(paths.accessDir, { recursive: true });
+		if (helperFails) throw new Error("osacompile failed: timed out");
+	},
+}));
+const realScanner = { ...(await import("../src/obsidian/script-scanner")) };
+void mock.module("../src/obsidian/script-scanner", () => ({
+	...realScanner,
+	scanScripts: (...args: Parameters<typeof realScanner.scanScripts>) => {
+		if (scanFails) return Promise.reject(new Error("EACCES: permission denied, scandir"));
+		return realScanner.scanScripts(...args);
+	},
+}));
+const { FileSystemAdapter } = await import("obsidian");
+// The stand-in above takes the vault's path; the real one is made by Obsidian.
+const StandInAdapter = FileSystemAdapter as unknown as new (basePath: string) => object;
+const { JobService } = await import("../src/obsidian/job-service");
+const { enqueueAgentWork } = await import("../src/obsidian/agent-queue");
+const { accessFilePath, getHelperPaths } = realHelper;
+const { agentLabel, vaultKey } = await import("../src/obsidian/launch-agent");
+const { sanitizeSettings } = await import("../src/obsidian/settings");
+type Job = import("../src/obsidian/settings").Job;
+type Service = InstanceType<typeof JobService>;
+
+// --- a vault ----------------------------------------------------------------
+
+const JOB_ID = "hello-sh-abc123";
+let vault: string;
+let agentsDir: string;
+let key: string;
+let service: Service;
+
+function job(overrides: Partial<Job> = {}): Job {
+	return {
+		id: JOB_ID,
+		fileName: "hello.sh",
+		name: "Hello",
+		schedule: { kind: "hours", every: 1 },
+		runAtLogin: false,
+		enabled: true,
+		missing: false,
+		...overrides,
+	};
+}
+
+function makeService(jobs: Job[]): Service {
+	const plugin = {
+		settings: { ...sanitizeSettings({}), jobs },
+		saveSettings: async () => undefined,
+		manifest: { version: "0.0.0-test" },
+		app: { vault: { adapter: new StandInAdapter(vault), configDir: ".obsidian" } },
+	};
+	return new JobService(plugin as never);
+}
+
+/** Waits for everything queued against this vault's agents. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await enqueueAgentWork(key, async () => undefined);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	}
+}
+
+async function agentFiles(): Promise<string[]> {
+	return (await fs.readdir(agentsDir).catch(() => [])).filter((name) => name.endsWith(".plist"));
+}
+
+beforeEach(async () => {
+	root = await fs.mkdtemp(path.join(os.tmpdir(), "obsidian-jobs-service-"));
+	vault = path.join(root, "vault");
+	agentsDir = path.join(root, "LaunchAgents");
+	key = vaultKey(vault);
+	const folder = path.join(vault, ".obsidian", "jobs");
+	await fs.mkdir(folder, { recursive: true });
+	await fs.writeFile(path.join(folder, "hello.sh"), "#!/bin/sh\necho hello\n", { mode: 0o755 });
+
+	// Access already granted, so no check starts and waits on a prompt.
+	const helper = getHelperPaths(root);
+	await fs.mkdir(helper.accessDir, { recursive: true });
+	await fs.writeFile(accessFilePath(helper, key), `ok ${Math.floor(Date.now() / 1000)}\n`);
+
+	launchd.clear();
+	notices.length = 0;
+	failBootstrap = false;
+	duringBootstrap = null;
+	scanFails = false;
+	helperFails = false;
+});
+
+afterEach(async () => {
+	service?.dispose();
+	await settle();
+	await fs.rm(root, { recursive: true, force: true });
+});
+
+// --- the tests ----------------------------------------------------------------
+describe("JobService against launchd", () => {
+	it("schedules an enabled job on start", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		expect([...launchd.keys()]).toEqual([agentLabel(key, JOB_ID)]);
+		expect(await agentFiles()).toEqual([`${agentLabel(key, JOB_ID)}.plist`]);
+		expect(service.getViews()[0].scheduled).toBe(true);
+	});
+
+	it("keeps the agents it already has when the first scan fails", async () => {
+		const label = agentLabel(key, JOB_ID);
+		await fs.mkdir(agentsDir, { recursive: true });
+		await fs.writeFile(path.join(agentsDir, `${label}.plist`), "<plist/>");
+		launchd.set(label, { running: false });
+
+		scanFails = true;
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		expect(launchd.has(label)).toBe(true);
+		expect(await agentFiles()).toEqual([`${label}.plist`]);
+
+		// The first scan that works brings it in line instead.
+		scanFails = false;
+		await service.rescan();
+		await settle();
+		expect(launchd.has(label)).toBe(true);
+		expect(await fs.readFile(path.join(agentsDir, `${label}.plist`), "utf8")).toContain(JOB_ID);
+	});
+
+	it("leaves nothing behind when the plugin is disabled in the middle of a sync", async () => {
+		service = makeService([job()]);
+		// Disabled while launchd is loading the job: the sync carries on afterwards.
+		duringBootstrap = () => {
+			duringBootstrap = null;
+			service.teardownAgentsSync();
+			service.dispose();
+		};
+		await service.initialize();
+		await settle();
+
+		expect([...launchd.keys()]).toEqual([]);
+		expect(await agentFiles()).toEqual([]);
+		const launchers = path.join(getHelperPaths(root).launchersDir, key);
+		expect(await fs.readdir(launchers).catch(() => [])).toEqual([]);
+	});
+
+	it("tries a job launchd refused again on a later poll", async () => {
+		failBootstrap = true;
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		expect(service.getViews()[0].scheduled).toBe(false);
+
+		failBootstrap = false;
+		// The wait before a retry has passed.
+		(service as unknown as { retryAt: number }).retryAt = 0;
+		await (service as unknown as { poll(): Promise<void> }).poll();
+		await settle();
+
+		expect(launchd.has(agentLabel(key, JOB_ID))).toBe(true);
+		expect(service.getViews()[0].scheduled).toBe(true);
+	});
+
+	it("does not retry before the wait is up", async () => {
+		failBootstrap = true;
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		failBootstrap = false;
+		await (service as unknown as { poll(): Promise<void> }).poll();
+		await settle();
+		expect(launchd.size).toBe(0);
+	});
+
+	it("recovers on a rescan from a helper app that failed to build", async () => {
+		helperFails = true;
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		expect(launchd.size).toBe(0);
+		expect(service.getDiagnostics().map((d) => d.message)).toContain(
+			"The helper app that runs scheduled jobs could not be built."
+		);
+
+		helperFails = false;
+		await service.rescan();
+		await settle();
+		expect(launchd.has(agentLabel(key, JOB_ID))).toBe(true);
+		expect(service.getDiagnostics()).toEqual([]);
+	});
+
+	it("waits for a running job to finish before reloading it", async () => {
+		const label = agentLabel(key, JOB_ID);
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		const before = await fs.readFile(path.join(agentsDir, `${label}.plist`), "utf8");
+
+		launchd.set(label, { running: true });
+		await service.updateJob(JOB_ID, { schedule: { kind: "minutes", every: 15 } });
+		await settle();
+		// Left as it was, still loaded, still running.
+		expect(launchd.get(label)).toEqual({ running: true });
+		expect(await fs.readFile(path.join(agentsDir, `${label}.plist`), "utf8")).toBe(before);
+
+		launchd.set(label, { running: false });
+		await (service as unknown as { poll(): Promise<void> }).poll();
+		await settle();
+		expect(await fs.readFile(path.join(agentsDir, `${label}.plist`), "utf8")).not.toBe(before);
+		expect(launchd.get(label)).toEqual({ running: false });
+	});
+
+	it("finds a job launchd still holds after its file was deleted, and unloads it", async () => {
+		// What a failed unload leaves: loaded, but no file.
+		const stray = agentLabel(key, "gone-sh-zzz999");
+		launchd.set(stray, { running: false });
+
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		expect(launchd.has(stray)).toBe(false);
+		expect(launchd.has(agentLabel(key, JOB_ID))).toBe(true);
+	});
+
+	it("unloads every job on Remove all, even when one of them will not go", async () => {
+		const other = agentLabel(key, "other-sh-aaa111");
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.writeFile(path.join(folder, "other.sh"), "#!/bin/sh\n", { mode: 0o755 });
+		service = makeService([job(), job({ id: "other-sh-aaa111", fileName: "other.sh", name: "Other" })]);
+		await service.initialize();
+		await settle();
+		expect(launchd.has(other)).toBe(true);
+
+		// launchd keeps refusing the first one.
+		const realDelete = launchd.delete.bind(launchd);
+		launchd.delete = (label: string) => (label === agentLabel(key, JOB_ID) ? false : realDelete(label));
+		try {
+			await service.removeAllManagedJobs();
+		} finally {
+			launchd.delete = realDelete;
+		}
+		expect(launchd.has(other)).toBe(false);
+		expect(notices.at(-1)).toContain("did not unload one of them");
+	});
+
+	it("says so when an access check cannot start, rather than that it is waiting", async () => {
+		const helper = getHelperPaths(root);
+		await fs.rm(accessFilePath(helper, key));
+		failBootstrap = true;
+		service = makeService([]);
+		await service.initialize();
+		await settle();
+
+		await service.checkAccess({ announce: true });
+		expect(notices.some((text) => text.startsWith("Could not check folder access"))).toBe(true);
+		expect(notices.some((text) => text.startsWith("Still waiting"))).toBe(false);
+		expect(service.getDiagnostics().map((d) => d.message)).toContain("Folder access could not be checked.");
+	});
+
+	it("loads a job that runs at login with its login trigger in the file, and tells the runner to skip that start", async () => {
+		service = makeService([job({ runAtLogin: true })]);
+		await service.initialize();
+		await settle();
+
+		const plist = await fs.readFile(path.join(agentsDir, `${agentLabel(key, JOB_ID)}.plist`), "utf8");
+		expect(plist).toContain("<key>RunAtLoad</key>");
+		const marker = path.join(vault, ".obsidian", "jobs", "locks", `${JOB_ID}.skip-load`);
+		expect(Number((await fs.readFile(marker, "utf8")).trim())).toBeGreaterThan(0);
+	});
+});
