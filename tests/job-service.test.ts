@@ -110,9 +110,13 @@ const realHelper = { ...(await import("../src/obsidian/helper-app")) };
 void mock.module("../src/obsidian/helper-app", () => ({
 	...realHelper,
 	getHelperPaths: () => realHelper.getHelperPaths(root),
-	ensureHelperApp: async (paths: { accessDir: string }) => {
+	ensureHelperApp: async (paths: { accessDir: string; executable: string }) => {
 		await fs.mkdir(paths.accessDir, { recursive: true });
 		if (helperFails) throw new Error("osacompile failed: timed out");
+		// A launcher is made of links to the helper's contents, so the
+		// stand-in needs some: its program is enough.
+		await fs.mkdir(path.dirname(paths.executable), { recursive: true });
+		await fs.writeFile(paths.executable, "#!/bin/sh\n", { mode: 0o755 });
 	},
 }));
 const realScanner = { ...(await import("../src/obsidian/script-scanner")) };

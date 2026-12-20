@@ -76,6 +76,9 @@ describe("launchers", () => {
 		const helper = getHelperPaths(dir);
 		await fs.mkdir(path.dirname(helper.executable), { recursive: true });
 		await fs.writeFile(helper.executable, "#!/bin/sh\n", { mode: 0o755 });
+		await fs.writeFile(path.join(helper.app, "Contents", "Info.plist"), "<plist/>\n");
+		await fs.mkdir(path.dirname(helper.launchScript), { recursive: true });
+		await fs.writeFile(helper.launchScript, "#!/bin/sh\n");
 		return helper;
 	}
 
@@ -84,19 +87,64 @@ describe("launchers", () => {
 		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-sh-abc123", "Slow");
 		expect(launcher.dir).toBe(`${helper.root}/launchers/0a1b2c3d/slow-sh-abc123`);
 		expect(launcher.app).toBe(`${launcher.dir}/Obsidian Job (Slow).app`);
-		expect(launcher.executable).toBe(`${launcher.app}/Contents/MacOS/applet`);
+		// macOS titles the job's row with this file's name.
+		expect(launcher.executable).toBe(`${launcher.app}/Contents/MacOS/Obsidian Job (Slow)`);
 	});
 
-	it("reaches the helper's program through a folder named after the job", async () => {
+	it("reaches the helper's program through a file named after the job", async () => {
 		const helper = await fakeHelper();
 		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow");
 		await ensureLauncher(launcher, helper);
 
+		const contents = path.join(launcher.app, "Contents");
 		expect(await fs.realpath(launcher.executable)).toBe(await fs.realpath(helper.executable));
-		expect(await fs.readlink(path.join(launcher.app, "Contents"))).toBe(path.join(helper.app, "Contents"));
+		// The only program in it is the one named after the job.
+		expect(await fs.readdir(path.join(contents, "MacOS"))).toEqual(["Obsidian Job (Slow)"]);
+		// The rest of the helper is reached through it too, as links.
+		expect((await fs.readdir(contents)).sort()).toEqual(["Info.plist", "MacOS", "Resources"]);
+		expect(await fs.readlink(path.join(contents, "Info.plist"))).toBe(
+			path.join(helper.app, "Contents", "Info.plist")
+		);
+		expect(await fs.realpath(path.join(contents, "Resources", "launch.sh"))).toBe(
+			await fs.realpath(helper.launchScript)
+		);
 		// Asking again changes nothing.
 		await ensureLauncher(launcher, helper);
 		expect(await fs.readdir(launcher.dir)).toEqual(["Obsidian Job (Slow).app"]);
+		expect(await fs.readdir(path.join(contents, "MacOS"))).toEqual(["Obsidian Job (Slow)"]);
+	});
+
+	it("keeps a job loaded by an earlier version running until it has been loaded again", async () => {
+		const helper = await fakeHelper();
+		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow");
+		// What 0.8.0 made: the whole of Contents as one link to the helper's.
+		await fs.mkdir(launcher.app, { recursive: true });
+		await fs.symlink(path.join(helper.app, "Contents"), path.join(launcher.app, "Contents"));
+		const earlier = path.join(launcher.app, "Contents", "MacOS", "applet");
+
+		await ensureLauncher(launcher, helper);
+		const programs = path.join(launcher.app, "Contents", "MacOS");
+		// launchd still starts the old path, so it has to go on working.
+		expect((await fs.readdir(programs)).sort()).toEqual(["Obsidian Job (Slow)", "applet"]);
+		expect(await fs.realpath(earlier)).toBe(await fs.realpath(helper.executable));
+		// A second pass, while the reload is still waiting, leaves it there.
+		await ensureLauncher(launcher, helper);
+		expect((await fs.readdir(programs)).sort()).toEqual(["Obsidian Job (Slow)", "applet"]);
+
+		await pruneLauncherNames(launcher);
+		expect(await fs.readdir(programs)).toEqual(["Obsidian Job (Slow)"]);
+		// Only the launcher's link went. The helper's program is untouched.
+		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
+	});
+
+	it("never prunes the helper's own program through a launcher that is still one link", async () => {
+		const helper = await fakeHelper();
+		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow");
+		await fs.mkdir(launcher.app, { recursive: true });
+		await fs.symlink(path.join(helper.app, "Contents"), path.join(launcher.app, "Contents"));
+
+		await pruneLauncherNames(launcher);
+		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
 	});
 
 	it("keeps the old name through a rename until it is pruned, and leaves the helper alone", async () => {
@@ -121,7 +169,13 @@ describe("launchers", () => {
 		await fs.symlink("/nowhere", path.join(launcher.app, "Contents"));
 
 		await ensureLauncher(launcher, helper);
-		expect(await fs.readlink(path.join(launcher.app, "Contents"))).toBe(path.join(helper.app, "Contents"));
+		expect(await fs.realpath(launcher.executable)).toBe(await fs.realpath(helper.executable));
+
+		// One of the links inside it, too.
+		await fs.rm(launcher.executable);
+		await fs.symlink("/nowhere", launcher.executable);
+		await ensureLauncher(launcher, helper);
+		expect(await fs.realpath(launcher.executable)).toBe(await fs.realpath(helper.executable));
 	});
 
 	it("removes the launchers of jobs that are no longer loaded, for one vault only", async () => {
@@ -296,10 +350,12 @@ describe.skipIf(process.platform !== "darwin")("ensureHelperApp", () => {
 		await ensureLauncher(launcher, paths);
 
 		// The same code, so macOS applies the access it gave the helper. The
-		// strict check, which is for apps as shipped, objects to the link
-		// itself; what a running program is judged by is its signature.
-		expect(await identity(launcher.app)).toBe(await identity(paths.app));
-		expect((await run("/usr/bin/codesign", ["--verify", "--no-strict", launcher.app])).code).toBe(0);
+		// program is asked rather than the folder around it: a link is
+		// followed to the helper's own file, by codesign here and by macOS
+		// when it starts the job, so what runs is the helper itself. The
+		// folder only lends the name, and is not a signed app in its own right.
+		expect(await identity(launcher.executable)).toBe(await identity(paths.app));
+		expect((await run("/usr/bin/codesign", ["--verify", launcher.executable])).code).toBe(0);
 
 		// And it still finds the launch script beside it.
 		const runner = path.join(dir, "_runner.sh");

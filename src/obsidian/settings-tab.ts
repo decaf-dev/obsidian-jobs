@@ -16,6 +16,10 @@ type ControlKey =
 	| "ignoredFolders"
 	| "ignoredFiles";
 
+const BYTES_PER_MB = 1024 * 1024;
+/** The smallest limit `sanitizeSettings` accepts when it reads `data.json`. */
+const MIN_LOG_BYTES = 1024;
+
 export class JobsSettingTab extends PluginSettingTab {
 	/** One subscription shared by every component this tab mounts. */
 	private store: ReturnType<typeof createJobStore> | null = null;
@@ -48,7 +52,9 @@ export class JobsSettingTab extends PluginSettingTab {
 			case "extraPath":
 				return settings.extraPath.join(":");
 			case "logMaxBytes":
-				return Math.round(settings.logMaxBytes / 1024);
+				// Two decimals, so a limit saved in kilobytes by an earlier
+				// version still reads as a short number.
+				return Math.round((settings.logMaxBytes / BYTES_PER_MB) * 100) / 100;
 			case "backgroundPriority":
 				return settings.backgroundPriority;
 			case "ignoredFolders":
@@ -71,9 +77,16 @@ export class JobsSettingTab extends PluginSettingTab {
 						.filter((entry) => entry !== ""),
 				});
 				return;
-			case "logMaxBytes":
-				await service.updateSettings({ logMaxBytes: Math.max(1, Number(value)) * 1024 });
+			case "logMaxBytes": {
+				const megabytes = Number(value);
+				// An emptied field is not a number. Keeping the old limit beats
+				// writing one the runner cannot compare against.
+				if (!Number.isFinite(megabytes)) return;
+				await service.updateSettings({
+					logMaxBytes: Math.max(MIN_LOG_BYTES, Math.round(megabytes * BYTES_PER_MB)),
+				});
 				return;
+			}
 			case "backgroundPriority":
 				await service.updateSettings({ backgroundPriority: value === true });
 				return;
@@ -130,16 +143,19 @@ export class JobsSettingTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
-				heading: "Scanning",
+				heading: "Jobs folder",
 				items: [
 					{
-						name: "Rescan jobs folder",
-						desc: "Picks up scripts added, renamed or removed outside Obsidian.",
+						name: "Open jobs folder",
+						desc: jobsFolder ?? "Unavailable for this vault.",
 						render: (setting: Setting) => {
 							setting.addButton((button) =>
 								button
-									.setButtonText("Rescan")
-									.onClick(() => void service.rescan())
+									.setButtonText("Open folder")
+									.setDisabled(jobsFolder === null)
+									.onClick(() => {
+										if (jobsFolder !== null) window.open(fileUrl(jobsFolder));
+									})
 							);
 						},
 					},
@@ -167,8 +183,17 @@ export class JobsSettingTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
-				heading: "Environment",
+				heading: "Running",
 				items: [
+					{
+						name: "Run at background priority",
+						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected. Changing this reloads every enabled job in launchd. A job that is running at the time finishes first, and is reloaded within a minute after.",
+						control: {
+							type: "toggle",
+							key: "backgroundPriority" satisfies ControlKey,
+							defaultValue: true,
+						},
+					},
 					{
 						name: "Extra PATH entries",
 						desc: "Colon-separated folders searched before anything else on PATH. A leading ~ stands for your home folder. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a job.",
@@ -187,42 +212,21 @@ export class JobsSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Log size limit",
-						desc: "Kilobytes to keep per job. A log past this size is trimmed to half of it before the next run.",
+						desc: "Megabytes to keep per job. A log past this size is trimmed to half of it before the next run.",
 						control: {
 							type: "number",
 							key: "logMaxBytes" satisfies ControlKey,
-							defaultValue: 1024,
-						},
-					},
-					{
-						name: "Run at background priority",
-						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected. Changing this reloads every enabled job in launchd. A job that is running at the time finishes first, and is reloaded within a minute after.",
-						control: {
-							type: "toggle",
-							key: "backgroundPriority" satisfies ControlKey,
-							defaultValue: true,
+							defaultValue: 1,
+							min: 0.01,
+							step: "any",
 						},
 					},
 				],
 			},
 			{
 				type: "group",
-				heading: "Maintenance",
+				heading: "Troubleshooting",
 				items: [
-					{
-						name: "Open jobs folder",
-						desc: jobsFolder ?? "Unavailable for this vault.",
-						render: (setting: Setting) => {
-							setting.addButton((button) =>
-								button
-									.setButtonText("Open folder")
-									.setDisabled(jobsFolder === null)
-									.onClick(() => {
-										if (jobsFolder !== null) window.open(fileUrl(jobsFolder));
-									})
-							);
-						},
-					},
 					{
 						name: "Check folder access",
 						desc: "Asks macOS whether a scheduled job can reach this vault. In a guarded folder such as Desktop or Documents, macOS shows a prompt for Obsidian Jobs the first time. Allowing it lets anything running as you reach that whole folder through the helper app, not only these jobs.",
@@ -232,6 +236,17 @@ export class JobsSettingTab extends PluginSettingTab {
 									.setButtonText("Check access")
 									.setDisabled(jobsFolder === null)
 									.onClick(() => void service.checkAccess({ announce: true }))
+							);
+						},
+					},
+					{
+						name: "Rescan jobs folder",
+						desc: "The jobs folder is watched, so a new or removed script normally shows up on its own. Use this if one has not, or to try again with a job that macOS refused to load.",
+						render: (setting: Setting) => {
+							setting.addButton((button) =>
+								button
+									.setButtonText("Rescan")
+									.onClick(() => void service.rescan())
 							);
 						},
 					},
