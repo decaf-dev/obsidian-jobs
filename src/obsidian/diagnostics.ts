@@ -18,6 +18,13 @@ export interface Diagnostic {
 	fix?: DiagnosticFix;
 }
 
+/**
+ * How the last folder-access check went, when it did not simply get an answer.
+ * `pending`: macOS has not been answered yet. `failed`: the check itself could
+ * not be run, so nothing is known.
+ */
+export type AccessCheck = { state: "pending"; startedAt: number } | { state: "failed"; error: string };
+
 export interface EnvironmentStatus {
 	platform: NodeJS.Platform;
 	vaultPath: string | null;
@@ -27,6 +34,14 @@ export interface EnvironmentStatus {
 	launchdError: string | null;
 	/** What the helper last found when it tried to reach this vault. */
 	access: AccessState | null;
+	/** How the last access check went, when it got no answer. */
+	accessCheck?: AccessCheck | null;
+	/**
+	 * Why Obsidian itself cannot read the runner, when it cannot. A helper that
+	 * cannot read it either has not been refused by macOS: there is nothing
+	 * there to read.
+	 */
+	runnerError?: string | null;
 }
 
 export function getEnvironmentDiagnostics(status: EnvironmentStatus): Diagnostic[] {
@@ -66,7 +81,13 @@ export function getEnvironmentDiagnostics(status: EnvironmentStatus): Diagnostic
 		});
 	}
 
-	if (status.access?.state === "blocked") {
+	if (status.access?.state === "blocked" && status.runnerError) {
+		diagnostics.push({
+			level: "error",
+			message: "The runner script is missing or unreadable, so scheduled jobs cannot start.",
+			detail: `${status.runnerError}. The plugin writes the runner again on its next check, within a minute, unless the jobs folder cannot be written to.`,
+		});
+	} else if (status.access?.state === "blocked") {
 		diagnostics.push({
 			level: "error",
 			message: "macOS is blocking scheduled jobs from reaching this vault.",
@@ -75,6 +96,20 @@ export function getEnvironmentDiagnostics(status: EnvironmentStatus): Diagnostic
 				"Open System Settings > Privacy & Security > Files & Folders, switch that folder on under Obsidian Jobs, then use Check folder access below. macOS grants a whole folder, such as Desktop, and cannot be limited to one folder inside it, so the other fix is to keep the vault somewhere that is not guarded, such as ~/Vaults.",
 				"Run now is not affected: it runs with Obsidian's own access.",
 			].join("\n\n"),
+		});
+	}
+
+	if (status.accessCheck?.state === "failed") {
+		diagnostics.push({
+			level: "warning",
+			message: "Folder access could not be checked.",
+			detail: `${status.accessCheck.error}. Use Check folder access to try again.`,
+		});
+	} else if (status.accessCheck?.state === "pending" && status.access?.state !== "blocked") {
+		diagnostics.push({
+			level: "warning",
+			message: "Waiting for your answer to macOS.",
+			detail: "macOS is asking whether Obsidian Jobs may use the folder this vault is in. Scheduled jobs cannot reach the vault until it is answered. If no prompt is showing, use Check folder access.",
 		});
 	}
 

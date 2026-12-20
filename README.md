@@ -55,7 +55,7 @@ Two things differ from cron, both for the better:
 -   **A run missed while the Mac was asleep happens when it wakes.** Several missed runs of the same job are folded into one. A run missed while the Mac was switched off is not made up.
 -   **A job never overlaps itself.** If a run comes due while the previous one is still going, it is skipped.
 
-Changing a job's schedule reloads it in launchd, which stops a run of that job that is in progress.
+Changing a job's schedule reloads it in launchd. So does renaming a job, because the name is part of how macOS lists it, and switching **Run at background priority** reloads every enabled job. Reloading would stop a run in progress, so a job that is running at the time is left alone until it finishes and reloaded within a minute after. Turning a job off, or removing it, does stop a run in progress.
 
 ### Ordering the list
 

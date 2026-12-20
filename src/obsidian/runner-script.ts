@@ -83,6 +83,21 @@ LOG="$LOGS/$JOB_ID.log"
 LOCK="$LOCKS/$JOB_ID.lock"
 STATUS_FILE="$LOGS/$JOB_ID.status"
 
+# A job that runs at login is loaded with RunAtLoad, and launchd obeys that
+# whenever the plugin loads the job, as it does after a schedule edit, not only
+# at login. The plugin leaves this marker just before loading such a job, so
+# the start that follows is recognised and skipped. A marker older than a
+# minute is left over from a load whose start never got this far: ignored.
+SKIP="$LOCKS/$JOB_ID.skip-load"
+if [ -f "$SKIP" ]; then
+	MARKED=$(cat "$SKIP" 2>/dev/null)
+	rm -f "$SKIP"
+	case "$MARKED" in
+		'' | *[!0-9]*) MARKED=0 ;;
+	esac
+	[ "$(( $(date +%s) - MARKED ))" -le 60 ] && exit 0
+fi
+
 # Locking, without flock, which does not exist on macOS.
 #
 # The pid is written to a private file and that file is then hard-linked into

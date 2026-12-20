@@ -23,6 +23,13 @@ async function writeRunner(overrides: Partial<Parameters<typeof buildRunnerScrip
 	return script;
 }
 
+async function exists(file: string): Promise<boolean> {
+	return fs.access(file).then(
+		() => true,
+		() => false
+	);
+}
+
 async function job(name: string, body: string): Promise<string> {
 	const file = path.join(dir, name);
 	await fs.writeFile(file, body, { mode: 0o755 });
@@ -69,6 +76,39 @@ describe("buildRunnerScript", () => {
 
 		const status = await fs.readFile(path.join(dir, "logs", "hello-1.status"), "utf8");
 		expect(status.trim()).toMatch(/^\d+ 0$/);
+	});
+
+	it("skips the start launchd makes when the plugin loads a job, and only that one", async () => {
+		await writeRunner();
+		const script = await job("hello.sh", "#!/bin/sh\necho hello from job\n");
+		const marker = path.join(dir, "locks", "hello-1.skip-load");
+		await fs.mkdir(path.dirname(marker), { recursive: true });
+		await fs.writeFile(marker, `${Math.floor(Date.now() / 1000)}\n`);
+
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		// Nothing ran: no log, no status, and the marker is used up.
+		expect(await exists(path.join(dir, "logs", "hello-1.log"))).toBe(false);
+		expect(await exists(marker)).toBe(false);
+
+		// The next start is a real one.
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		expect(await fs.readFile(path.join(dir, "logs", "hello-1.log"), "utf8")).toContain("hello from job");
+	});
+
+	it("runs anyway when the marker is old or unreadable", async () => {
+		await writeRunner();
+		const script = await job("hello.sh", "#!/bin/sh\necho hello from job\n");
+		const marker = path.join(dir, "locks", "hello-1.skip-load");
+		await fs.mkdir(path.dirname(marker), { recursive: true });
+
+		await fs.writeFile(marker, `${Math.floor(Date.now() / 1000) - 600}\n`);
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+		await fs.writeFile(marker, "garbage\n");
+		expect((await run(runner, ["hello-1", script])).code).toBe(0);
+
+		const log = await fs.readFile(path.join(dir, "logs", "hello-1.log"), "utf8");
+		expect(log.match(/hello from job/g)).toHaveLength(2);
+		expect(await exists(marker)).toBe(false);
 	});
 
 	it("propagates a failing exit code and captures stderr", async () => {

@@ -2,6 +2,7 @@ import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { run } from "./exec";
 
 /**
@@ -135,17 +136,11 @@ async function entriesOf(dir: string): Promise<string[]> {
 }
 
 /**
- * Makes a job's launcher, and clears out the one it had under an earlier name.
- *
- * Removing a launcher never reaches the helper: the link is deleted, not what
- * it points at.
+ * Makes a job's launcher. A launcher it had under an earlier name is left in
+ * place: launchd may still be running the job through it, so it goes only once
+ * the job has been loaded under the new one. See `pruneLauncherNames`.
  */
 export async function ensureLauncher(launcher: LauncherPaths, helper: HelperPaths): Promise<void> {
-	const current = path.basename(launcher.app);
-	for (const entry of await entriesOf(launcher.dir)) {
-		if (entry !== current) await fs.rm(path.join(launcher.dir, entry), { recursive: true, force: true });
-	}
-
 	const target = path.join(helper.app, "Contents");
 	const link = path.join(launcher.app, "Contents");
 	await fs.mkdir(launcher.app, { recursive: true });
@@ -156,6 +151,20 @@ export async function ensureLauncher(launcher: LauncherPaths, helper: HelperPath
 	}
 	await fs.rm(link, { recursive: true, force: true });
 	await fs.symlink(target, link);
+}
+
+/**
+ * Clears out the launchers a job had under earlier names, once launchd has
+ * been pointed at the current one.
+ *
+ * Removing a launcher never reaches the helper: the link is deleted, not what
+ * it points at.
+ */
+export async function pruneLauncherNames(launcher: LauncherPaths): Promise<void> {
+	const current = path.basename(launcher.app);
+	for (const entry of await entriesOf(launcher.dir)) {
+		if (entry !== current) await fs.rm(path.join(launcher.dir, entry), { recursive: true, force: true });
+	}
 }
 
 /** Removes the launchers of a vault's jobs that are no longer loaded. */
@@ -293,8 +302,58 @@ export async function ensureHelperApp(paths: HelperPaths): Promise<void> {
 	await fs.mkdir(paths.accessDir, { recursive: true });
 	if (await isHelperCurrent(paths)) return;
 
-	// Built to one side and moved into place, so a scheduled run never finds
-	// a half-written app, and two builds at once cannot write into each other.
+	// One build at a time, across every vault and every window: the helper is
+	// shared, and two builds replacing it in turn would have macOS see two new
+	// apps in quick succession.
+	const release = await acquireBuildLock(paths);
+	try {
+		// Whoever held the lock may have built it already.
+		if (await isHelperCurrent(paths)) return;
+		await buildAndPublish(paths);
+	} finally {
+		await release();
+	}
+}
+
+/** How long a build may hold the lock before another build treats it as abandoned. */
+const BUILD_LOCK_STALE_MS = 5 * 60_000;
+/** How long a build waits for another one to finish. */
+const BUILD_LOCK_WAIT_MS = 3 * 60_000;
+
+async function acquireBuildLock(paths: HelperPaths): Promise<() => Promise<void>> {
+	const lock = path.join(paths.root, ".build.lock");
+	const deadline = Date.now() + BUILD_LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			// mkdir either creates the folder or fails: exactly one caller wins.
+			await fs.mkdir(lock);
+			return () => fs.rm(lock, { recursive: true, force: true });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		}
+		try {
+			const { mtimeMs } = await fs.stat(lock);
+			if (Date.now() - mtimeMs > BUILD_LOCK_STALE_MS) {
+				// Left by a build that never finished, such as Obsidian quitting
+				// mid-build. Renamed aside first, so of two builds that both saw
+				// it, only one clears it.
+				const stale = `${lock}.stale.${process.pid}.${Date.now()}`;
+				await fs.rename(lock, stale);
+				await fs.rm(stale, { recursive: true, force: true });
+				continue;
+			}
+		} catch {
+			// Gone between the two calls, or renamed by someone else: try again.
+			continue;
+		}
+		if (Date.now() > deadline) throw new Error("Another build of the helper app did not finish");
+		await sleep(250);
+	}
+}
+
+async function buildAndPublish(paths: HelperPaths): Promise<void> {
+	// Built to one side and moved into place, so a scheduled run never finds a
+	// half-written app.
 	const staging = await fs.mkdtemp(path.join(paths.root, ".build-"));
 	try {
 		const app = path.join(staging, path.basename(paths.app));
@@ -318,19 +377,48 @@ export async function ensureHelperApp(paths: HelperPaths): Promise<void> {
 		// Signed last: the signature covers the files added above.
 		await mustSucceed("/usr/bin/codesign", ["--force", "--sign", "-", app]);
 
-		try {
-			await fs.rm(paths.app, { recursive: true, force: true });
-			await fs.rename(app, paths.app);
-		} catch (error) {
-			// Another build got there first: a second vault opening at the same
-			// moment, or this plugin being reloaded mid-start. Its app is as
-			// good as this one, and keeping it means macOS sees one app rather
-			// than two in quick succession.
-			if (!(await isHelperCurrent(paths))) throw error;
-		}
+		await publish(app, paths.app, staging);
 	} finally {
 		await fs.rm(staging, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Moves a finished app into place.
+ *
+ * Two renames, each atomic, rather than deleting the live app and then moving
+ * the new one in: a job that starts during a recursive delete would find half
+ * an app, where between the renames there is no app for only a moment. The old
+ * app is deleted after, once nothing can be reaching for it by that path.
+ */
+async function publish(built: string, live: string, staging: string): Promise<void> {
+	const retired = path.join(staging, "retired.app");
+	let hadLive = true;
+	try {
+		await fs.rename(live, retired);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		hadLive = false;
+	}
+	try {
+		await fs.rename(built, live);
+	} catch (error) {
+		// Put the old one back rather than leave no app at all.
+		if (hadLive) await fs.rename(retired, live).catch(() => undefined);
+		throw error;
+	}
+}
+
+/**
+ * Whether macOS guards the folder a vault is in, and so will ask before the
+ * helper can reach it: Desktop, Documents, Downloads, iCloud Drive, and any
+ * other volume.
+ */
+export function isGuardedLocation(vault: string, home: string = os.homedir()): boolean {
+	const target = path.resolve(vault);
+	const inside = (dir: string) => target === dir || target.startsWith(`${dir}${path.sep}`);
+	const guarded = ["Desktop", "Documents", "Downloads", path.join("Library", "Mobile Documents")];
+	return guarded.some((dir) => inside(path.join(home, dir))) || inside(path.join(path.sep, "Volumes"));
 }
 
 /** What the helper last found when it tried to read a vault's runner. */

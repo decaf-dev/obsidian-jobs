@@ -55,6 +55,14 @@ export function getStatusPath(paths: JobPaths, jobId: string): string {
 }
 
 /**
+ * The marker that tells the runner to skip the start launchd makes when the
+ * plugin loads a job that runs at login. See the runner script.
+ */
+export function getSkipLoadPath(paths: JobPaths, jobId: string): string {
+	return path.join(paths.locks, `${jobId}.skip-load`);
+}
+
+/**
  * A file URL for opening a path in the OS.
  *
  * Built rather than concatenated: vault paths routinely contain spaces, and

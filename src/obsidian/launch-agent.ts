@@ -33,6 +33,17 @@ export function vaultLabelPrefix(key: string): string {
 	return `${LABEL_PREFIX}.${key}.`;
 }
 
+/**
+ * The label of the one-off agent that checks a vault's folder access.
+ *
+ * Outside the vault's job namespace on purpose. A job id is any slug, so a
+ * check that shared the namespace could share a job's label, and unloading the
+ * check would unload that job.
+ */
+export function accessCheckLabel(key: string): string {
+	return `${LABEL_PREFIX}-access.${key}`;
+}
+
 export function agentFileName(label: string): string {
 	return `${label}.plist`;
 }

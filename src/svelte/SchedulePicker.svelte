@@ -100,10 +100,13 @@
 
 	function onTime(event: Event) {
 		if (value.kind !== "daily" && value.kind !== "weekly" && value.kind !== "monthly") return;
-		// An emptied field is not a time. The saved one stays until a real
-		// value replaces it.
-		const time = parseTime((event.currentTarget as HTMLInputElement).value);
-		if (time !== null) onCommit({ ...value, ...time });
+		// An emptied field is not a time. The saved one stays, and is put back
+		// in the field: left blank, it would disagree with the line below and
+		// with what launchd runs.
+		const input = event.currentTarget as HTMLInputElement;
+		const time = parseTime(input.value);
+		if (time === null) input.value = formatTime(value.hour, value.minute);
+		else onCommit({ ...value, ...time });
 	}
 
 	function onDay(event: Event) {

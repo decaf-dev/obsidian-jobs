@@ -6,6 +6,7 @@ import { run } from "../src/obsidian/exec";
 import {
 	LABEL_PREFIX,
 	UnrepresentableValueError,
+	accessCheckLabel,
 	agentFileName,
 	agentLabel,
 	buildAgentPlist,
@@ -44,6 +45,15 @@ describe("labels", () => {
 		expect(label.startsWith(vaultLabelPrefix("0a1b2c3d"))).toBe(true);
 		expect(agentFileName(label)).toBe(`${label}.plist`);
 		expect(parseAgentLabel(label)).toEqual({ vaultKey: "0a1b2c3d", jobId: "backup-sh-k3f9d2" });
+	});
+
+	it("keeps the access check out of the namespace jobs are named in", () => {
+		const label = accessCheckLabel("0a1b2c3d");
+		expect(label.startsWith(vaultLabelPrefix("0a1b2c3d"))).toBe(false);
+		expect(label.startsWith(`${LABEL_PREFIX}.`)).toBe(false);
+		expect(parseAgentLabel(label)).toBeNull();
+		// Not even a job whose id spells it out shares it.
+		expect(agentLabel("0a1b2c3d", "access-check")).not.toBe(label);
 	});
 
 	it("does not mistake anything else in LaunchAgents for one of its own", () => {
@@ -90,10 +100,10 @@ describe("buildAgentPlist", () => {
 		expect(full).toContain("<key>ProcessType</key>\n\t<string>Background</string>");
 	});
 
-	it("differs from its load copy only by RunAtLoad", () => {
-		const onDisk = buildAgentPlist(options({ runAtLoad: true }));
-		const loaded = buildAgentPlist(options({ runAtLoad: false }));
-		expect(onDisk.replace("\t<key>RunAtLoad</key>\n\t<true/>\n", "")).toBe(loaded);
+	it("adds RunAtLoad when asked, and changes nothing else", () => {
+		const atLogin = buildAgentPlist(options({ runAtLoad: true }));
+		const plain = buildAgentPlist(options({ runAtLoad: false }));
+		expect(atLogin.replace("\t<key>RunAtLoad</key>\n\t<true/>\n", "")).toBe(plain);
 	});
 
 	it("refuses a value a property list cannot carry", () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import nodeFs from "node:fs";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { run, runSync } from "./exec";
@@ -32,8 +33,19 @@ export function launchAgentsDir(home: string = os.homedir()): string {
 }
 
 export async function isLoaded(domain: string, label: string): Promise<boolean> {
+	return (await jobState(domain, label)) !== "unloaded";
+}
+
+/** Whether launchd holds a job, and if so whether it is running right now. */
+export async function jobState(domain: string, label: string): Promise<"unloaded" | "idle" | "running"> {
 	const result = await run(LAUNCHCTL, ["print", `${domain}/${label}`], { timeoutMs: 10_000 });
-	return result.code === 0;
+	if (result.code !== 0) return "unloaded";
+	return parseJobRunning(result.stdout) ? "running" : "idle";
+}
+
+/** Reads `launchctl print`'s "state = running" line, which only a job with a live process has. */
+export function parseJobRunning(output: string): boolean {
+	return /^\s*state = running\s*$/m.test(output);
 }
 
 function describe(result: { stdout: string; stderr: string; code: number }): string {
@@ -102,43 +114,50 @@ async function readIfExists(file: string): Promise<string | null> {
 	}
 }
 
-export interface AgentFiles {
-	/** What the file holds from now on, and what launchd reads at the next login. */
-	plist: string;
+export interface InstallOptions {
 	/**
-	 * What launchd is given when the plugin loads the job itself. It differs
-	 * from `plist` only for a job that runs at login: launchd runs such a job
-	 * the moment it is loaded, and loading happens every time a schedule is
-	 * edited, so the copy loaded here leaves that out. The file is then put
-	 * back, and the next login reads the real one.
+	 * Called once the file is written and just before launchd loads it. A job
+	 * that runs at login uses it: launchd runs such a job the moment it is
+	 * loaded, and the plugin loads jobs whenever their schedule is edited.
 	 */
-	loadPlist: string;
+	beforeLoad?: () => Promise<void>;
 }
 
 /**
+ * `deferred`: the job needs reloading but is running, and reloading would stop
+ * it. Nothing was changed; the caller tries again once it has finished.
+ */
+export type InstallResult = "unchanged" | "installed" | "deferred";
+
+/**
  * Brings one agent in line with what is wanted: the file on disk, and the copy
- * launchd holds. Does nothing when both are already right, so a running job is
- * only ever interrupted by a change that actually concerns it.
+ * launchd holds. Does nothing when both are already right, and never reloads
+ * a job while it is running.
+ *
+ * The file on disk is always the complete one. It is what the next login
+ * reads, so no moment of this may leave it without its login trigger, even if
+ * Obsidian stops halfway through.
  */
 export async function installAgent(
 	dir: string,
 	domain: string,
 	label: string,
-	files: AgentFiles
-): Promise<void> {
+	plist: string,
+	options: InstallOptions = {}
+): Promise<InstallResult> {
 	const file = path.join(dir, agentFileName(label));
-	const loaded = await isLoaded(domain, label);
-	if (loaded && (await readIfExists(file)) === files.plist) return;
+	const state = await jobState(domain, label);
+	if (state !== "unloaded" && (await readIfExists(file)) === plist) return "unchanged";
+	// Unloading a job stops its run. An edit made mid-run waits for the run
+	// to finish instead, and the file keeps describing what launchd holds
+	// until then, so the next sync still sees the difference.
+	if (state === "running") return "deferred";
 
-	if (loaded) await bootout(domain, label);
-	await fs.writeFile(file, files.loadPlist, { mode: 0o644 });
-	try {
-		await bootstrap(domain, file);
-	} finally {
-		// Also on failure: the file is what the next login loads, and what the
-		// next sync compares against.
-		if (files.loadPlist !== files.plist) await fs.writeFile(file, files.plist, { mode: 0o644 });
-	}
+	if (state === "idle") await bootout(domain, label);
+	await fs.writeFile(file, plist, { mode: 0o644 });
+	await options.beforeLoad?.();
+	await bootstrap(domain, file);
+	return "installed";
 }
 
 /** Unloads an agent and deletes its file. Fine to call for one that is already gone. */
@@ -147,31 +166,144 @@ export async function removeAgent(dir: string, domain: string, label: string): P
 		await bootout(domain, label);
 	} finally {
 		// A job launchd will not let go of still must not come back at login.
+		// It stays findable through `listLoadedLabels`, so the next sync tries
+		// to unload it again.
 		await fs.rm(path.join(dir, agentFileName(label)), { force: true });
 	}
 }
 
 /**
- * Synchronous removal of every agent under a prefix, for `onunload`, which
- * cannot await. Best-effort by design: there is nobody left to report to.
+ * Labels from `launchctl list` that start with `prefix`.
+ *
+ * Its output is one job per line, the label last, under a header line.
  */
-export function removeAgentsSync(dir: string, domain: string, prefix: string): void {
-	let names: string[];
+export function parseLaunchctlList(output: string, prefix: string): string[] {
+	const labels = new Set<string>();
+	for (const line of output.split("\n")) {
+		const fields = line.trim().split(/\s+/);
+		if (fields.length !== 3 || fields[0] === "PID") continue;
+		if (fields[2].startsWith(prefix)) labels.add(fields[2]);
+	}
+	return [...labels].sort();
+}
+
+/**
+ * Labels launchd holds right now that start with `prefix`.
+ *
+ * The files alone are not enough: a job launchd would not unload has already
+ * lost its file, so only launchd still knows it is there.
+ */
+export async function listLoadedLabels(prefix: string): Promise<string[]> {
+	const result = await run(LAUNCHCTL, ["list"], { timeoutMs: 10_000 });
+	if (result.code !== 0) {
+		throw new LaunchctlError(`launchctl could not list jobs: ${describe(result)}`, result.stderr, result.code);
+	}
+	return parseLaunchctlList(result.stdout, prefix);
+}
+
+/**
+ * Every label under `prefix` that has a file, or that launchd has loaded.
+ *
+ * Listing what launchd holds is a refinement: if it fails, the files still
+ * say what this plugin wrote.
+ */
+export async function listOwnedLabels(dir: string, prefix: string): Promise<string[]> {
+	const labels = new Set(await listAgentLabels(dir, prefix));
+	try {
+		for (const label of await listLoadedLabels(prefix)) labels.add(label);
+	} catch {
+		// The files are enough to go on.
+	}
+	return [...labels].sort();
+}
+
+/**
+ * Unloads every agent under a prefix, plus any `extraLabels`, for `onunload`,
+ * which cannot await.
+ *
+ * The files are deleted here and now, which is quick and is what keeps a job
+ * from coming back at login. Unloading takes one launchctl call per job, and
+ * each can be slow, so that part runs in a background shell that outlives the
+ * unload and enumerates launchd's own list, which also catches a job whose file
+ * is already gone. The returned promise settles when that shell finishes, so
+ * a plugin enabled again straight away can wait for it rather than have its
+ * fresh jobs unloaded from under it.
+ */
+export function removeAgentsSync(
+	dir: string,
+	domain: string,
+	prefix: string,
+	extraLabels: readonly string[] = []
+): Promise<void> {
+	let names: string[] = [];
 	try {
 		names = nodeFs.readdirSync(dir);
 	} catch {
-		return;
+		// No folder, so no files to delete. launchd may still hold some.
 	}
+	const labels = [...labelsFrom(names, prefix), ...extraLabels];
 	for (const label of labelsFrom(names, prefix)) {
-		try {
-			runSync(LAUNCHCTL, ["bootout", `${domain}/${label}`]);
-		} catch {
-			// Not loaded, or launchctl could not run. The file still goes.
-		}
 		try {
 			nodeFs.rmSync(path.join(dir, agentFileName(label)), { force: true });
 		} catch {
 			// Nothing useful to do about it here.
+		}
+	}
+
+	try {
+		return unloadInBackground(domain, prefix, labels);
+	} catch {
+		unloadWithin(domain, labels, UNLOAD_SYNC_BUDGET_MS);
+		return Promise.resolve();
+	}
+}
+
+/** The most a synchronous unload may hold up Obsidian, all jobs together. */
+const UNLOAD_SYNC_BUDGET_MS = 3_000;
+/** How long anything waiting on a background unload waits at most. */
+const UNLOAD_BACKGROUND_WAIT_MS = 30_000;
+
+const UNLOAD_SCRIPT = `domain=$1
+prefix=$2
+shift 2
+for label in "$@"; do
+	${LAUNCHCTL} bootout "$domain/$label" >/dev/null 2>&1
+done
+${LAUNCHCTL} list 2>/dev/null | /usr/bin/awk -v p="$prefix" 'index($3, p) == 1 { print $3 }' |
+	while IFS= read -r label; do
+		${LAUNCHCTL} bootout "$domain/$label" >/dev/null 2>&1
+	done
+exit 0
+`;
+
+function unloadInBackground(domain: string, prefix: string, labels: readonly string[]): Promise<void> {
+	// Labels travel as arguments, never inside the script text.
+	const child = spawn("/bin/sh", ["-c", UNLOAD_SCRIPT, "sh", domain, prefix, ...labels], {
+		detached: true,
+		stdio: "ignore",
+	});
+	child.unref();
+	return new Promise((resolve) => {
+		const timer = window.setTimeout(resolve, UNLOAD_BACKGROUND_WAIT_MS);
+		const done = () => {
+			window.clearTimeout(timer);
+			resolve();
+		};
+		child.once("exit", done);
+		child.once("error", done);
+	});
+}
+
+/** The fallback when no background shell could be started: unload in turn until the budget runs out. */
+function unloadWithin(domain: string, labels: readonly string[], budgetMs: number): void {
+	const deadline = Date.now() + budgetMs;
+	for (const label of labels) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return;
+		try {
+			runSync(LAUNCHCTL, ["bootout", `${domain}/${label}`], undefined, remaining);
+		} catch {
+			// Not loaded, or launchctl could not run.
 		}
 	}
 }

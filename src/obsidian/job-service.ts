@@ -1,10 +1,12 @@
 import { Notice, debounce } from "obsidian";
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { removeJobCommands, syncJobCommands } from "./commands";
+import { enqueueAgentWork as enqueueVaultWork } from "./agent-queue";
 import { getEnvironmentDiagnostics, getJobDiagnostics, isSchedulable } from "./diagnostics";
-import type { Diagnostic } from "./diagnostics";
+import type { AccessCheck, Diagnostic } from "./diagnostics";
 import { run } from "./exec";
 import {
 	ENV_ACCESS_FILE,
@@ -17,6 +19,8 @@ import {
 	ensureLauncher,
 	getHelperPaths,
 	getLauncherPaths,
+	isGuardedLocation,
+	pruneLauncherNames,
 	pruneLaunchers,
 	readAccessState,
 	removeVaultLaunchers,
@@ -27,6 +31,7 @@ import { createIgnoreRules } from "./ignore-rules";
 import type { IgnoreRules } from "./ignore-rules";
 import {
 	LABEL_PREFIX,
+	accessCheckLabel,
 	agentLabel,
 	buildAgentPlist,
 	parseAgentLabel,
@@ -40,14 +45,22 @@ import {
 	installAgent,
 	launchAgentsDir,
 	listAgentLabels,
+	listOwnedLabels,
 	readAgentEnvironment,
 	removeAgent,
 	removeAgentsSync,
 } from "./launchctl";
-import type { AgentFiles } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
 import { moveJob as movedJobList } from "./reorder";
-import { effectivePath, expandExtraPath, scheduledEnvironment } from "./job-environment";
+import {
+	PATH_PROBE_COMMAND,
+	effectivePath,
+	expandExtraPath,
+	parseProbedPath,
+	readLaunchdValues,
+	scheduledEnvironment,
+} from "./job-environment";
+import type { LaunchdValues } from "./job-environment";
 import { detectLoginShell, ensureRunnerScript } from "./runner-script";
 import { toCalendarIntervals } from "./schedule";
 import {
@@ -60,7 +73,15 @@ import type { ScriptInfo, StopWatching } from "./script-scanner";
 import { isSafeScriptPath } from "./settings";
 import type { Job, JobsSettings } from "./settings";
 import type JobsPlugin from "../main";
-import { fileUrl, getJobPaths, getLogPath, getScriptPath, getStatusPath } from "./vault-paths";
+import { isVaultGone } from "./vault-presence";
+import {
+	fileUrl,
+	getJobPaths,
+	getLogPath,
+	getScriptPath,
+	getSkipLoadPath,
+	getStatusPath,
+} from "./vault-paths";
 import type { JobPaths } from "./vault-paths";
 
 export interface JobStatus {
@@ -78,13 +99,30 @@ export interface JobView {
 	running: boolean;
 }
 
-interface DesiredAgent extends AgentFiles {
+interface DesiredAgent {
 	jobId: string;
 	/** The named folder this job's program is reached through. */
 	launcher: LauncherPaths;
+	/** The agent's file, exactly as launchd should read it at the next login. */
+	plist: string;
+	runAtLoad: boolean;
+}
+
+/**
+ * Why a job is not scheduled though it should be. `build`: its launchd file
+ * could not be written at all. `load`: launchd would not take it.
+ */
+interface AgentError {
+	kind: "build" | "load";
+	message: string;
 }
 
 const POLL_INTERVAL_MS = 30_000;
+/** First wait before a job launchd refused is tried again, doubled each time it fails. */
+const RETRY_MIN_MS = 60_000;
+const RETRY_MAX_MS = 30 * 60_000;
+/** How often polling tries again to build a helper app that failed to build. */
+const HELPER_RETRY_MS = 5 * 60_000;
 const SYNC_DEBOUNCE_MS = 800;
 /** How long an access check waits for the user to answer macOS before letting polling take over. */
 const ACCESS_CHECK_WAIT_MS = 90_000;
@@ -99,10 +137,20 @@ export class JobService {
 	private pathError: string | null = null;
 	private helperError: string | null = null;
 	private launchdError: string | null = null;
-	/** Job id -> why launchd would not load it. */
-	private agentErrors = new Map<string, string>();
+	/** Job id -> why it is not scheduled though it should be. */
+	private agentErrors = new Map<string, AgentError>();
+	/** When jobs launchd refused may be tried again, and how long the wait after that is. */
+	private retryAt = 0;
+	private retryDelayMs = RETRY_MIN_MS;
+	/** Set when a job needed reloading but was running, so it was left until it finishes. */
+	private reloadDeferred = false;
 	private access: AccessState | null = null;
+	private accessCheck: AccessCheck | null = null;
 	private checkingAccess = false;
+	/** Why Obsidian cannot read the runner, checked when the helper reports it blocked. */
+	private runnerError: string | null = null;
+	/** What launchd gives a job in this session, so Run now can start from the same. */
+	private launchdValues: LaunchdValues | null = null;
 	/** The PATH the login shell produces from launchd's starting point. */
 	private shellPath: string | null = null;
 	private loginShell = "/bin/zsh";
@@ -112,12 +160,17 @@ export class JobService {
 	private commands: ReadonlyMap<string, string> = new Map();
 	/** Guards against touching launchd when nothing it cares about changed. */
 	private lastSignature: string | null = null;
-	/** Tail of the chain that serializes changes to this vault's agents. */
-	private agentQueue: Promise<unknown> = Promise.resolve();
 
 	private readonly platform = os.platform();
 	private readonly helper = getHelperPaths();
 	private helperReady = false;
+	private lastHelperAttempt = 0;
+	/**
+	 * Whether a scan has ever succeeded. Until one has, the script list is not
+	 * known, and syncing against it would read every job as missing and unload
+	 * them all.
+	 */
+	private scanSucceeded = false;
 	private readonly domain = guiDomain();
 	private readonly agentsDir = launchAgentsDir();
 	/** Set with `paths`: which of the agents in the shared folder are this vault's. */
@@ -128,6 +181,8 @@ export class JobService {
 	 * the teardown would outlive the plugin with nothing left to remove it.
 	 */
 	private disposed = false;
+	/** Set when disabling the plugin removed this vault's agents. Work still under way must not put them back. */
+	private tornDown = false;
 
 	readonly requestAgentSync = debounce(() => void this.syncAgents(), SYNC_DEBOUNCE_MS, true);
 
@@ -178,18 +233,21 @@ export class JobService {
 		}
 
 		await this.prepareHelper();
+		this.launchdValues = await readLaunchdValues().catch(() => null);
 		await this.readAccess();
 		this.notify();
 
 		// Sync once on load: this also heals agents left stale by a crash, by
 		// settings edited while Obsidian was closed, or by a job switched off
-		// in System Settings.
+		// in System Settings. Skipped by the sync itself when the scan above
+		// failed; the first scan that succeeds syncs instead.
 		await this.syncAgents({ force: true });
 		void this.removeOrphanedAgents();
 		void this.probeLoginShellPath();
 	}
 
 	private async prepareHelper(): Promise<void> {
+		this.lastHelperAttempt = Date.now();
 		try {
 			await ensureHelperApp(this.helper);
 			this.helperReady = true;
@@ -217,8 +275,36 @@ export class JobService {
 	 */
 	teardownAgentsSync(): void {
 		if (this.paths === null || this.platform !== "darwin") return;
-		removeAgentsSync(this.agentsDir, this.domain, vaultLabelPrefix(this.key));
+		this.tornDown = true;
+		const unloaded = removeAgentsSync(this.agentsDir, this.domain, vaultLabelPrefix(this.key), [
+			accessCheckLabel(this.key),
+		]);
 		removeVaultLaunchersSync(this.helper, this.key);
+		try {
+			nodeFs.rmSync(this.accessCheckPlist, { force: true });
+		} catch {
+			// A file nothing loads at login: harmless if it stays.
+		}
+		// The unloading finishes in the background. Anything that changes this
+		// vault's agents next, including a copy of the plugin enabled again
+		// straight away, waits for it rather than have its jobs unloaded.
+		void enqueueVaultWork(this.key, () => unloaded);
+	}
+
+	/**
+	 * Undoes what a sync did after the plugin was disabled under it. The
+	 * teardown has already run, so whatever the sync loaded or wrote since is
+	 * removed here, the same way.
+	 */
+	private async undoAfterTeardown(): Promise<void> {
+		try {
+			for (const label of await listOwnedLabels(this.agentsDir, vaultLabelPrefix(this.key))) {
+				await removeAgent(this.agentsDir, this.domain, label).catch(() => undefined);
+			}
+		} catch {
+			// Nothing left to report to.
+		}
+		await removeVaultLaunchers(this.helper, this.key).catch(() => undefined);
 	}
 
 	// --- state -------------------------------------------------------------
@@ -261,11 +347,17 @@ export class JobService {
 			const ignored = script === undefined && rules.ignoresPath(job.fileName);
 			const diagnostics = getJobDiagnostics(job, script, ignored);
 			const agentError = this.agentErrors.get(job.id);
-			if (agentError !== undefined) {
+			if (agentError?.kind === "load") {
 				diagnostics.push({
 					level: "error",
 					message: "launchd did not load this job, so it is not running on its schedule.",
-					detail: `${agentError}. If it is switched off under System Settings > General > Login Items & Extensions, switch it back on, then rescan.`,
+					detail: `${agentError.message}. If it is switched off under System Settings > General > Login Items & Extensions, switch it back on, then rescan.`,
+				});
+			} else if (agentError?.kind === "build") {
+				diagnostics.push({
+					level: "error",
+					message: "This job could not be written into a launchd file, so it is not scheduled.",
+					detail: `${agentError.message}. This is usually a character in the vault's path that a property list cannot hold. Moving or renaming the vault folder fixes it.`,
 				});
 			}
 			return {
@@ -295,6 +387,8 @@ export class JobService {
 			helperError: this.helperError,
 			launchdError: this.launchdError,
 			access: this.access,
+			accessCheck: this.accessCheck,
+			runnerError: this.runnerError,
 		});
 		if (this.scanError !== null) {
 			diagnostics.unshift({
@@ -327,6 +421,7 @@ export class JobService {
 		try {
 			this.scripts = await scanScripts(this.paths, rules);
 			this.scanError = null;
+			this.scanSucceeded = true;
 		} catch (error) {
 			// An unreadable folder is not an empty one. Reconciling against an
 			// empty list would delete every job and unload every agent, so a
@@ -387,6 +482,8 @@ export class JobService {
 			return;
 		}
 
+		// Also the way out of a failed start-up, so it retries that first.
+		await this.recover({ now: true });
 		await this.refreshFromDisk();
 
 		if (this.scanError !== null) {
@@ -404,7 +501,67 @@ export class JobService {
 
 	startPolling(register: (id: number) => void): void {
 		// fs.watch can go silent on synced or network volumes, so poll as well.
-		register(window.setInterval(() => void this.refreshFromDisk(), POLL_INTERVAL_MS));
+		register(window.setInterval(() => void this.poll(), POLL_INTERVAL_MS));
+	}
+
+	private async poll(): Promise<void> {
+		if (this.disposed) return;
+		await this.recover();
+		await this.repairRunner();
+		await this.refreshFromDisk();
+	}
+
+	/**
+	 * Retries whatever failed at start-up: the folders and runner, and the
+	 * helper app. Polling calls this, so a failure that clears up on its own
+	 * does not need a restart. The helper is retried less often than every
+	 * poll, since building it runs several programs; `now` skips that wait.
+	 */
+	private async recover(options: { now?: boolean } = {}): Promise<void> {
+		if (this.paths === null || this.platform !== "darwin" || this.disposed) return;
+		const paths = this.paths;
+
+		if (this.setupError !== null) {
+			try {
+				await ensureJobFolders(paths);
+				await this.writeRunner();
+				this.stopWatching ??= watchJobsFolder(paths, () => void this.refreshFromDisk());
+				this.setupError = null;
+			} catch (error) {
+				this.setupError = message(error);
+			}
+		}
+
+		if (!this.helperReady && (options.now || Date.now() - this.lastHelperAttempt >= HELPER_RETRY_MS)) {
+			await this.prepareHelper();
+			// Nothing was synced while it was missing, so the next sync must run.
+			if (this.helperReady) this.lastSignature = null;
+		}
+		this.notify();
+	}
+
+	/**
+	 * Writes the runner again when it has gone, such as when whatever syncs the
+	 * vault deleted it. Scheduled runs all go through it, and without it the
+	 * helper can only report that it could not read it.
+	 */
+	private async repairRunner(): Promise<void> {
+		if (this.paths === null || this.platform !== "darwin" || this.setupError !== null) return;
+		try {
+			await fs.access(this.paths.runner);
+			return;
+		} catch {
+			// Gone: written again below.
+		}
+		try {
+			await this.writeRunner();
+		} catch {
+			// Reported through the access diagnostics, which check the runner.
+			return;
+		}
+		// The helper's last answer was about a runner that was not there. Ask
+		// again rather than keep showing it.
+		if (this.access?.state === "blocked") void this.checkAccess();
 	}
 
 	private async readStatuses(): Promise<void> {
@@ -440,9 +597,12 @@ export class JobService {
 		const previous = jobs[index];
 		const job = { ...previous, ...patch };
 		jobs[index] = job;
-		await this.persistSettings();
+		// The UI is told before the write, not after: a second edit made while
+		// the write is under way, such as a second weekday clicked, has to
+		// start from this one or it would undo it.
 		this.syncCommands();
 		this.notify();
+		await this.persistSettings();
 		this.requestAgentSync();
 
 		// Announces the user's intent, which launchd then follows. A job that
@@ -557,6 +717,9 @@ export class JobService {
 		}
 
 		await this.writeRunner();
+		// A marker left for a load whose start never came would otherwise make
+		// the runner skip this run as that start.
+		await fs.rm(getSkipLoadPath(this.paths, id), { force: true }).catch(() => undefined);
 		this.running.add(id);
 		this.notify();
 		new Notice(`Running ${job.name}...`);
@@ -573,7 +736,7 @@ export class JobService {
 			const result = await run(
 				this.paths.runner,
 				[job.id, getScriptPath(this.paths, job.fileName)],
-				{ timeoutMs: 10 * 60_000, ownProcessGroup: true, env: scheduledEnvironment() }
+				{ timeoutMs: 10 * 60_000, ownProcessGroup: true, env: this.scheduledEnvironment() }
 			);
 			if (result.code === 75) {
 				new Notice(`${job.name} is already running.`);
@@ -609,6 +772,11 @@ export class JobService {
 		return accessFilePath(this.helper, this.key);
 	}
 
+	/** Kept out of LaunchAgents: the access check must not come back at login. */
+	private get accessCheckPlist(): string {
+		return path.join(this.helper.accessDir, `${this.key}.plist`);
+	}
+
 	/** What the helper needs to find this vault, shared by every job and by the access check. */
 	private helperEnvironment(paths: JobPaths): Record<string, string> {
 		return {
@@ -618,10 +786,14 @@ export class JobService {
 		};
 	}
 
-	/** The agents this vault should have right now, by label. */
-	private buildAgents(): Map<string, DesiredAgent> {
+	/**
+	 * The agents this vault should have right now, by label, and the jobs that
+	 * should have one but whose file could not be written.
+	 */
+	private buildAgents(): { agents: Map<string, DesiredAgent>; errors: Map<string, AgentError> } {
 		const agents = new Map<string, DesiredAgent>();
-		if (this.paths === null) return agents;
+		const errors = new Map<string, AgentError>();
+		if (this.paths === null) return { agents, errors };
 		const paths = this.paths;
 		const byName = new Map(this.scripts.map((script) => [script.fileName, script]));
 		const rules = this.ignoreRules();
@@ -635,43 +807,42 @@ export class JobService {
 			// Reached through a folder named after the job, so that is the name
 			// macOS lists it under. See the launchers in `helper-app.ts`.
 			const launcher = getLauncherPaths(this.helper, this.key, job.id, job.name);
-			const options = {
-				label,
-				program: launcher.executable,
-				environment: {
-					...this.helperEnvironment(paths),
-					[ENV_JOB_ID]: job.id,
-					[ENV_JOB_SCRIPT]: getScriptPath(paths, job.fileName),
-				},
-				intervals: toCalendarIntervals(job.schedule),
-				background: this.plugin.settings.backgroundPriority,
-			};
 			const runAtLoad = job.schedule.kind === "login" || job.runAtLogin;
 
 			try {
 				agents.set(label, {
 					jobId: job.id,
 					launcher,
-					plist: buildAgentPlist({ ...options, runAtLoad }),
-					loadPlist: buildAgentPlist({ ...options, runAtLoad: false }),
+					runAtLoad,
+					plist: buildAgentPlist({
+						label,
+						program: launcher.executable,
+						environment: {
+							...this.helperEnvironment(paths),
+							[ENV_JOB_ID]: job.id,
+							[ENV_JOB_SCRIPT]: getScriptPath(paths, job.fileName),
+						},
+						intervals: toCalendarIntervals(job.schedule),
+						background: this.plugin.settings.backgroundPriority,
+						runAtLoad,
+					}),
 				});
-			} catch {
-				// A path that cannot be written to a property list. The job's
-				// own diagnostics cover a filename; a vault path like that is
-				// reported when the runner is written.
+			} catch (error) {
+				// A path that cannot be written to a property list. The job's own
+				// diagnostics cover a filename, so this is the vault's path.
+				errors.set(job.id, { kind: "build", message: message(error) });
 			}
 		}
-		return agents;
+		return { agents, errors };
 	}
 
 	/**
 	 * A sync reads the folder, compares and then changes it, so two overlapping
-	 * ones could each undo what the other did. Every change goes through here.
+	 * ones could each undo what the other did. Every change goes through here,
+	 * in one queue per vault that a reloaded copy of the plugin shares.
 	 */
 	private enqueueAgentWork<T>(work: () => Promise<T>): Promise<T> {
-		const result = this.agentQueue.then(work, work);
-		this.agentQueue = result.catch(() => undefined);
-		return result;
+		return enqueueVaultWork(this.key, work);
 	}
 
 	syncAgents(options: { force?: boolean } = {}): Promise<void> {
@@ -680,19 +851,33 @@ export class JobService {
 
 	private async performAgentSync(options: { force?: boolean }): Promise<void> {
 		if (this.paths === null || !this.helperReady || this.disposed) return;
+		// No scan has succeeded, so every job would look missing. Wait for one
+		// rather than unload the lot; it requests a sync itself.
+		if (!this.scanSucceeded) return;
 
-		const desired = this.buildAgents();
+		const { agents: desired, errors: buildErrors } = this.buildAgents();
 		// The whole file takes part, so anything launchd would read differently
 		// triggers a sync. That includes a rename, because the job's name is
-		// in the path of its program. A reorder, which launchd never sees, does
-		// not.
-		const signature = JSON.stringify([...desired].map(([label, agent]) => [label, agent.plist]));
-		if (!options.force && signature === this.lastSignature) return;
+		// in the path of its program. Sorted by label, so a reorder, which
+		// launchd never sees, does not.
+		const signature = JSON.stringify(
+			[...desired]
+				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+				.map(([label, agent]) => [label, agent.plist])
+		);
+		const changed = signature !== this.lastSignature;
+		// A job launchd refused is tried again on a later poll, with a growing
+		// wait in between, so a passing hiccup does not leave it unscheduled.
+		const refused = [...this.agentErrors.values()].some((error) => error.kind === "load");
+		const retrying = !options.force && !changed && refused && Date.now() >= this.retryAt;
+		if (!options.force && !changed && !retrying && !this.reloadDeferred) return;
 
 		let existing: string[];
 		try {
 			await fs.mkdir(this.agentsDir, { recursive: true });
-			existing = await listAgentLabels(this.agentsDir, vaultLabelPrefix(this.key));
+			// launchd's own list as well as the files: a job it would not unload
+			// last time has lost its file, and is found only there.
+			existing = await listOwnedLabels(this.agentsDir, vaultLabelPrefix(this.key));
 			this.launchdError = null;
 		} catch (error) {
 			this.launchdError = message(error);
@@ -701,6 +886,7 @@ export class JobService {
 		}
 
 		for (const label of existing) {
+			if (this.disposed) break;
 			if (desired.has(label)) continue;
 			try {
 				await removeAgent(this.agentsDir, this.domain, label);
@@ -709,15 +895,36 @@ export class JobService {
 			}
 		}
 
-		const errors = new Map<string, string>();
+		const errors = new Map<string, AgentError>(buildErrors);
+		let deferred = false;
 		for (const [label, agent] of desired) {
-			if (this.disposed) return;
+			if (this.disposed) break;
 			try {
 				await ensureLauncher(agent.launcher, this.helper);
-				await installAgent(this.agentsDir, this.domain, label, agent);
+				const result = await installAgent(this.agentsDir, this.domain, label, agent.plist, {
+					beforeLoad: agent.runAtLoad ? () => this.markLoadSkip(agent.jobId) : undefined,
+				});
+				if (result === "deferred") {
+					// Running: reloaded on a later poll, once it has finished.
+					deferred = true;
+					continue;
+				}
+				// Only now that launchd runs the job through its current launcher
+				// can one under an earlier name go.
+				await pruneLauncherNames(agent.launcher).catch(() => undefined);
 			} catch (error) {
-				errors.set(agent.jobId, message(error));
+				errors.set(agent.jobId, { kind: "load", message: message(error) });
+				if (agent.runAtLoad) await this.clearLoadSkip(agent.jobId);
 			}
+		}
+
+		if (this.disposed) {
+			// Disabled while this was under way. The teardown removed everything
+			// it found, and this may have written or loaded more since: remove
+			// that too, or it would outlive the plugin. Quitting Obsidian also
+			// disposes, but leaves the jobs alone on purpose.
+			if (this.tornDown) await this.undoAfterTeardown();
+			return;
 		}
 
 		// Launchers of jobs that are no longer loaded. Tidying only: one left
@@ -733,15 +940,47 @@ export class JobService {
 			new Notice(`${newFailures.length} jobs could not be scheduled. See the settings.`);
 		}
 
+		const loadFailures = [...errors.values()].filter((error) => error.kind === "load").length;
+		if (!retrying) this.retryDelayMs = RETRY_MIN_MS;
+		if (loadFailures > 0) {
+			this.retryAt = Date.now() + this.retryDelayMs;
+			this.retryDelayMs = Math.min(this.retryDelayMs * 2, RETRY_MAX_MS);
+		}
+
 		this.agentErrors = errors;
 		this.lastSignature = signature;
+		// A job left as it was because it was running is not in line yet, so
+		// the next poll syncs again even though nothing new has changed.
+		this.reloadDeferred = deferred;
 		this.notify();
 
 		// Asked here, while the user is at the keyboard having just turned a job
 		// on, rather than left to the job's first run in the middle of the
 		// night, which would sit waiting on a question nobody is there to
-		// answer.
-		if (desired.size > errors.size && this.access?.state !== "ok") void this.checkAccess();
+		// answer. Only when something changed: a retry happens unattended.
+		if ((changed || options.force) && desired.size > loadFailures && this.access?.state !== "ok") {
+			void this.checkAccess();
+		}
+	}
+
+	/**
+	 * Leaves the runner a marker saying the start launchd is about to make is
+	 * the plugin loading the job, not a login. Best effort: without it, the job
+	 * runs once now, which is what loading it would do anyway.
+	 */
+	private async markLoadSkip(jobId: string): Promise<void> {
+		if (this.paths === null) return;
+		try {
+			await fs.mkdir(this.paths.locks, { recursive: true });
+			await fs.writeFile(getSkipLoadPath(this.paths, jobId), `${Math.floor(Date.now() / 1000)}\n`);
+		} catch {
+			// See above.
+		}
+	}
+
+	private async clearLoadSkip(jobId: string): Promise<void> {
+		if (this.paths === null) return;
+		await fs.rm(getSkipLoadPath(this.paths, jobId), { force: true }).catch(() => undefined);
 	}
 
 	async removeAllManagedJobs(): Promise<void> {
@@ -757,12 +996,26 @@ export class JobService {
 
 		await this.enqueueAgentWork(async () => {
 			try {
-				const labels = await listAgentLabels(this.agentsDir, vaultLabelPrefix(this.key));
-				for (const label of labels) await removeAgent(this.agentsDir, this.domain, label);
+				const labels = await listOwnedLabels(this.agentsDir, vaultLabelPrefix(this.key));
+				// One job launchd will not let go of does not stop the rest.
+				const failures: string[] = [];
+				for (const label of labels) {
+					try {
+						await removeAgent(this.agentsDir, this.domain, label);
+					} catch (error) {
+						failures.push(message(error));
+					}
+				}
 				await removeVaultLaunchers(this.helper, this.key);
 				this.lastSignature = null;
 				this.agentErrors = new Map();
-				new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
+				if (failures.length === 0) {
+					new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
+				} else {
+					new Notice(
+						`Turned every job off, but launchd did not unload ${failures.length === 1 ? "one of them" : `${failures.length} of them`}: ${failures[0]}. Rescan to try again.`
+					);
+				}
 			} catch (error) {
 				new Notice(message(error));
 			}
@@ -775,10 +1028,9 @@ export class JobService {
 	 *
 	 * A vault's agents are named after its path, so moving or deleting the
 	 * vault while the plugin is not running to tidy up leaves them loaded,
-	 * firing at a runner that is not there. Only a path that is definitely gone
-	 * counts: a vault this process merely cannot see into is left alone. A
-	 * vault on a drive that is unplugged looks the same as a deleted one, and
-	 * gets its agents back the next time it is opened.
+	 * firing at a runner that is not there. Only a vault that is definitely
+	 * gone counts. One this process cannot see into, or one on a drive or share
+	 * that is not mounted right now, keeps its agents: see `isVaultGone`.
 	 */
 	private async removeOrphanedAgents(): Promise<void> {
 		await this.enqueueAgentWork(async () => {
@@ -790,7 +1042,7 @@ export class JobService {
 					if (parsed === null || parsed.vaultKey === this.key) continue;
 					const vault = await readAgentEnvironment(this.agentsDir, label, ENV_VAULT_PATH);
 					if (vault === null || vault === "") continue;
-					if (!(await isGone(vault))) continue;
+					if (!(await isVaultGone(vault))) continue;
 					await removeAgent(this.agentsDir, this.domain, label);
 					await removeVaultLaunchers(this.helper, parsed.vaultKey);
 				}
@@ -805,6 +1057,26 @@ export class JobService {
 	private async readAccess(): Promise<void> {
 		if (this.paths === null) return;
 		this.access = await readAccessState(this.accessFile);
+		// An answer that came in after a check stopped waiting settles it.
+		if (
+			this.accessCheck?.state === "pending" &&
+			this.access !== null &&
+			this.access.at >= this.accessCheck.startedAt
+		) {
+			this.accessCheck = null;
+		}
+		// "Blocked" means the helper could not read the runner, which is also
+		// what a runner that is not there looks like. Obsidian can always read
+		// its own vault, so if it cannot read the runner either, macOS is not
+		// the reason.
+		this.runnerError = null;
+		if (this.access?.state === "blocked") {
+			try {
+				await fs.access(this.paths.runner, nodeFs.constants.R_OK);
+			} catch (error) {
+				this.runnerError = message(error);
+			}
+		}
 	}
 
 	/**
@@ -824,13 +1096,21 @@ export class JobService {
 		const paths = this.paths;
 		this.checkingAccess = true;
 
-		const label = agentLabel(this.key, "access-check");
-		const plistPath = path.join(this.helper.accessDir, `${this.key}.plist`);
+		const label = accessCheckLabel(this.key);
+		const plistPath = this.accessCheckPlist;
 		const startedAt = Math.floor(Date.now() / 1000);
 		let answered = false;
+		let failure: string | null = null;
 
 		try {
-			// Kept out of LaunchAgents: this one must not come back at login.
+			// The prompt macOS is about to show asks for a whole folder, for an
+			// app that runs whatever it is pointed at. Say so before it appears.
+			if (this.access === null && isGuardedLocation(paths.vault)) {
+				new Notice(
+					"macOS will ask whether the helper app may use the folder this vault is in. Allowing it lets any program running as you reach that whole folder through the helper, not only these jobs. The security section of the readme explains more.",
+					20_000
+				);
+			}
 			await fs.writeFile(
 				plistPath,
 				buildAgentPlist({
@@ -842,8 +1122,8 @@ export class JobService {
 					background: false,
 				})
 			);
-			await bootout(this.domain, label);
-			await bootstrap(this.domain, plistPath);
+			if (!this.disposed) await bootout(this.domain, label);
+			if (!this.disposed) await bootstrap(this.domain, plistPath);
 
 			const deadline = Date.now() + ACCESS_CHECK_WAIT_MS;
 			while (Date.now() < deadline && !this.disposed) {
@@ -859,16 +1139,34 @@ export class JobService {
 			// answer up, and the next check clears this one out.
 			if (answered) await bootout(this.domain, label).catch(() => undefined);
 		} catch (error) {
-			if (options.announce) new Notice(`Could not check folder access: ${message(error)}`);
+			failure = message(error);
 		} finally {
 			this.checkingAccess = false;
 		}
 
+		if (this.disposed) {
+			// Disabled while checking. The teardown unloads the check too, but
+			// may have run before it was loaded.
+			if (this.tornDown) {
+				await bootout(this.domain, label).catch(() => undefined);
+				await fs.rm(plistPath, { force: true }).catch(() => undefined);
+			}
+			return;
+		}
+
+		this.accessCheck =
+			failure !== null
+				? { state: "failed", error: failure }
+				: answered
+					? null
+					: { state: "pending", startedAt };
 		await this.readAccess();
 		this.notify();
 
 		if (!options.announce) return;
-		if (!answered) {
+		if (failure !== null) {
+			new Notice(`Could not check folder access: ${failure}`);
+		} else if (!answered) {
 			new Notice("Still waiting on macOS. If it is showing a prompt, answer it.");
 		} else if (this.access?.state === "ok") {
 			new Notice("Scheduled jobs can reach this vault.");
@@ -911,20 +1209,30 @@ export class JobService {
 	 * not read .zshrc, so this is often not the PATH they expect.
 	 */
 	private async probeLoginShellPath(): Promise<void> {
+		if (this.paths === null) return;
 		try {
-			// From launchd's starting point, not Obsidian's: a shell started
-			// with Obsidian's PATH keeps whatever was already on it.
-			const result = await run(this.loginShell, ["-l", "-c", 'printf %s "$PATH"'], {
+			// From where a scheduled run starts: launchd's environment, not
+			// Obsidian's, and the vault as the working directory, as the runner
+			// has it. The PATH is printed between markers, so whatever the
+			// profile prints is not taken for part of it.
+			const result = await run(this.loginShell, ["-l", "-c", PATH_PROBE_COMMAND], {
 				timeoutMs: 10_000,
-				env: scheduledEnvironment(),
+				cwd: this.paths.vault,
+				env: this.scheduledEnvironment(),
 			});
-			if (result.code === 0) {
-				this.shellPath = result.stdout.trim();
+			const probed = result.code === 0 ? parseProbedPath(result.stdout) : null;
+			if (probed !== null) {
+				this.shellPath = probed;
 				this.notify();
 			}
 		} catch {
 			// Not being able to probe is not itself a problem worth reporting.
 		}
+	}
+
+	/** The environment a scheduled run starts from, for anything run from here that must match one. */
+	private scheduledEnvironment(): NodeJS.ProcessEnv {
+		return scheduledEnvironment(process.env, this.launchdValues);
 	}
 }
 
@@ -938,14 +1246,4 @@ function message(error: unknown): string {
 
 function pause(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-/** True only when the path is known not to exist, never when it merely cannot be read. */
-async function isGone(target: string): Promise<boolean> {
-	try {
-		await fs.stat(target);
-		return false;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT";
-	}
 }

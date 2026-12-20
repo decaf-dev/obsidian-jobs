@@ -14,8 +14,8 @@
 	let { service, store }: Props = $props();
 	const folder = $derived(service.getPaths()?.folder ?? null);
 
-	// Drag state is local, and the service is called once on drop. Same shape as
-	// ScheduleInput's draft: a half-finished gesture never reaches settings.
+	// Drag state is local, and the service is called once on drop, so a
+	// half-finished gesture never reaches settings.
 	let draggingId = $state<string | null>(null);
 	let overIndex = $state<number | null>(null);
 	const fromIndex = $derived(store.views.findIndex((view) => view.job.id === draggingId));

@@ -196,7 +196,7 @@ export class JobsSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Run at background priority",
-						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected.",
+						desc: "Asks macOS to treat scheduled runs as background work, so a heavy job gives way to whatever you are doing. Run now is not affected. Changing this reloads every enabled job in launchd. A job that is running at the time finishes first, and is reloaded within a minute after.",
 						control: {
 							type: "toggle",
 							key: "backgroundPriority" satisfies ControlKey,
@@ -225,7 +225,7 @@ export class JobsSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Check folder access",
-						desc: "Asks macOS whether a scheduled job can reach this vault. In a guarded folder such as Desktop or Documents, macOS shows a prompt for Obsidian Jobs the first time.",
+						desc: "Asks macOS whether a scheduled job can reach this vault. In a guarded folder such as Desktop or Documents, macOS shows a prompt for Obsidian Jobs the first time. Allowing it lets anything running as you reach that whole folder through the helper app, not only these jobs.",
 						render: (setting: Setting) => {
 							setting.addButton((button) =>
 								button

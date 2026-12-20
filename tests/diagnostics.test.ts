@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { getJobDiagnostics, isSchedulable } from "../src/obsidian/diagnostics";
+import { getEnvironmentDiagnostics, getJobDiagnostics, isSchedulable } from "../src/obsidian/diagnostics";
+import type { EnvironmentStatus } from "../src/obsidian/diagnostics";
 import type { Job } from "../src/obsidian/settings";
 import type { ScriptInfo } from "../src/obsidian/script-scanner";
 
@@ -91,5 +92,47 @@ describe("getJobDiagnostics", () => {
 			message: "This script could not be read, so it was not checked.",
 		});
 		expect(isSchedulable(job(), unreadable)).toBe(true);
+	});
+});
+
+describe("getEnvironmentDiagnostics", () => {
+	function status(overrides: Partial<EnvironmentStatus> = {}): EnvironmentStatus {
+		return {
+			platform: "darwin",
+			vaultPath: "/Users/me/Desktop/Notes",
+			helperError: null,
+			launchdError: null,
+			access: null,
+			...overrides,
+		};
+	}
+	const messages = (s: EnvironmentStatus) => getEnvironmentDiagnostics(s).map((d) => d.message);
+
+	it("blames macOS when the helper is blocked and the runner is there", () => {
+		expect(messages(status({ access: { state: "blocked", at: 1 } }))).toEqual([
+			"macOS is blocking scheduled jobs from reaching this vault.",
+		]);
+	});
+
+	it("blames the runner, not macOS, when Obsidian cannot read it either", () => {
+		const result = messages(
+			status({ access: { state: "blocked", at: 1 }, runnerError: "ENOENT: no such file or directory" })
+		);
+		expect(result).toEqual(["The runner script is missing or unreadable, so scheduled jobs cannot start."]);
+	});
+
+	it("tells a check that could not run apart from one still waiting", () => {
+		expect(messages(status({ accessCheck: { state: "failed", error: "Bootstrap failed: 5" } }))).toEqual([
+			"Folder access could not be checked.",
+		]);
+		expect(messages(status({ accessCheck: { state: "pending", startedAt: 1 } }))).toEqual([
+			"Waiting for your answer to macOS.",
+		]);
+	});
+
+	it("does not say it is waiting once macOS has refused", () => {
+		expect(
+			messages(status({ access: { state: "blocked", at: 1 }, accessCheck: { state: "pending", startedAt: 1 } }))
+		).toEqual(["macOS is blocking scheduled jobs from reaching this vault."]);
 	});
 });

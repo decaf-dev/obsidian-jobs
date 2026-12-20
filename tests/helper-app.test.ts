@@ -16,8 +16,10 @@ import {
 	ensureLauncher,
 	getHelperPaths,
 	getLauncherPaths,
+	isGuardedLocation,
 	launcherName,
 	parseAccessState,
+	pruneLauncherNames,
 	pruneLaunchers,
 	readAccessState,
 	removeVaultLaunchers,
@@ -97,14 +99,18 @@ describe("launchers", () => {
 		expect(await fs.readdir(launcher.dir)).toEqual(["Obsidian Job (Slow).app"]);
 	});
 
-	it("follows a rename, and leaves the helper alone when clearing the old name", async () => {
+	it("keeps the old name through a rename until it is pruned, and leaves the helper alone", async () => {
 		const helper = await fakeHelper();
 		await ensureLauncher(getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow"), helper);
-		await ensureLauncher(getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slower"), helper);
+		const renamed = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slower");
+		await ensureLauncher(renamed, helper);
 
-		expect(await fs.readdir(path.join(helper.launchersDir, "0a1b2c3d", "slow-1"))).toEqual([
-			"Obsidian Job (Slower).app",
-		]);
+		// launchd may still be running the job through the old one.
+		const dir = path.join(helper.launchersDir, "0a1b2c3d", "slow-1");
+		expect((await fs.readdir(dir)).sort()).toEqual(["Obsidian Job (Slow).app", "Obsidian Job (Slower).app"]);
+
+		await pruneLauncherNames(renamed);
+		expect(await fs.readdir(dir)).toEqual(["Obsidian Job (Slower).app"]);
 		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
 	});
 
@@ -134,6 +140,20 @@ describe("launchers", () => {
 		removeVaultLaunchersSync(helper, "bbbbbbbb");
 		expect(await fs.readdir(helper.launchersDir)).toEqual([]);
 		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
+	});
+});
+
+describe("isGuardedLocation", () => {
+	it("knows the folders macOS asks about", () => {
+		expect(isGuardedLocation("/Users/me/Desktop/Notes", "/Users/me")).toBe(true);
+		expect(isGuardedLocation("/Users/me/Documents", "/Users/me")).toBe(true);
+		expect(isGuardedLocation("/Users/me/Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes", "/Users/me")).toBe(true);
+		expect(isGuardedLocation("/Volumes/USB/Notes", "/Users/me")).toBe(true);
+	});
+
+	it("does not mistake a lookalike for one", () => {
+		expect(isGuardedLocation("/Users/me/Vaults/Notes", "/Users/me")).toBe(false);
+		expect(isGuardedLocation("/Users/me/Desktop-old/Notes", "/Users/me")).toBe(false);
 	});
 });
 
@@ -304,6 +324,17 @@ describe.skipIf(process.platform !== "darwin")("ensureHelperApp", () => {
 		const paths = getHelperPaths(dir);
 		await Promise.all([ensureHelperApp(paths), ensureHelperApp(paths), ensureHelperApp(paths)]);
 
+		expect((await run("/usr/bin/codesign", ["--verify", paths.app])).code).toBe(0);
+		expect((await fs.readdir(paths.root)).sort()).toEqual(["Obsidian Jobs.app", "access"]);
+	});
+
+	it("takes over a build lock left behind by a build that never finished", async () => {
+		const paths = getHelperPaths(dir);
+		await fs.mkdir(path.join(paths.root, ".build.lock"), { recursive: true });
+		const longAgo = new Date(Date.now() - 60 * 60_000);
+		await fs.utimes(path.join(paths.root, ".build.lock"), longAgo, longAgo);
+
+		await ensureHelperApp(paths);
 		expect((await run("/usr/bin/codesign", ["--verify", paths.app])).code).toBe(0);
 		expect((await fs.readdir(paths.root)).sort()).toEqual(["Obsidian Jobs.app", "access"]);
 	});
