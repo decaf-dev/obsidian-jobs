@@ -42,6 +42,7 @@ import {
 import type { AgentFiles } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
 import { moveJob as movedJobList } from "./reorder";
+import { effectivePath, expandExtraPath, scheduledEnvironment } from "./job-environment";
 import { detectLoginShell, ensureRunnerScript } from "./runner-script";
 import { toCalendarIntervals } from "./schedule";
 import {
@@ -95,7 +96,8 @@ export class JobService {
 	private agentErrors = new Map<string, string>();
 	private access: AccessState | null = null;
 	private checkingAccess = false;
-	private resolvedPath: string | null = null;
+	/** The PATH the login shell produces from launchd's starting point. */
+	private shellPath: string | null = null;
 	private loginShell = "/bin/zsh";
 	private stopWatching: StopWatching | null = null;
 	private listeners = new Set<() => void>();
@@ -271,7 +273,8 @@ export class JobService {
 
 	/** PATH a scheduled job runs with, or null until the login shell is probed. */
 	getResolvedPath(): string | null {
-		return this.resolvedPath;
+		if (this.shellPath === null) return null;
+		return effectivePath(expandExtraPath(this.plugin.settings.extraPath), this.shellPath).join(":");
 	}
 
 	getDiagnostics(): Diagnostic[] {
@@ -551,8 +554,9 @@ export class JobService {
 		new Notice(`Running ${job.name}...`);
 
 		try {
-			// Identical arguments to a scheduled run, so the two cannot diverge
-			// in what they do. They do differ in who macOS thinks is asking: this
+			// Identical arguments to a scheduled run, and the same starting
+			// environment, so the two cannot diverge in what they do or in which
+			// commands they find. They do differ in who macOS thinks is asking: this
 			// is a child of Obsidian and has Obsidian's access to guarded
 			// folders, where a scheduled run has the helper app's. Its own
 			// process group, so a run that overruns the timeout is stopped along
@@ -561,7 +565,7 @@ export class JobService {
 			const result = await run(
 				this.paths.runner,
 				[job.id, getScriptPath(this.paths, job.fileName)],
-				{ timeoutMs: 10 * 60_000, ownProcessGroup: true }
+				{ timeoutMs: 10 * 60_000, ownProcessGroup: true, env: scheduledEnvironment() }
 			);
 			if (result.code === 75) {
 				new Notice(`${job.name} is already running.`);
@@ -876,7 +880,7 @@ export class JobService {
 			vaultPath: this.paths.vault,
 			logsDir: this.paths.logs,
 			locksDir: this.paths.locks,
-			extraPath: this.plugin.settings.extraPath,
+			extraPath: expandExtraPath(this.plugin.settings.extraPath),
 			logMaxBytes: this.plugin.settings.logMaxBytes,
 		});
 	}
@@ -887,11 +891,14 @@ export class JobService {
 	 */
 	private async probeLoginShellPath(): Promise<void> {
 		try {
+			// From launchd's starting point, not Obsidian's: a shell started
+			// with Obsidian's PATH keeps whatever was already on it.
 			const result = await run(this.loginShell, ["-l", "-c", 'printf %s "$PATH"'], {
 				timeoutMs: 10_000,
+				env: scheduledEnvironment(),
 			});
 			if (result.code === 0) {
-				this.resolvedPath = result.stdout.trim();
+				this.shellPath = result.stdout.trim();
 				this.notify();
 			}
 		} catch {

@@ -121,6 +121,39 @@ describe("buildRunnerScript", () => {
 		expect(log).toContain("found it");
 	});
 
+	it("puts extraPath ahead of the system directories", async () => {
+		// A stand-in for a system command. Added to PATH before the login
+		// shell starts, an entry ends up behind /bin, and the real one wins.
+		const binDir = path.join(dir, "bin with space");
+		await fs.mkdir(binDir);
+		await fs.writeFile(path.join(binDir, "ls"), "#!/bin/sh\necho the override ran\n", {
+			mode: 0o755,
+		});
+		await writeRunner({ extraPath: [binDir] });
+		const script = await job(
+			"overrides.sh",
+			'#!/bin/sh\nls\necho "first=${PATH%%:*}"\necho "leak=${OBSIDIAN_JOBS_EXTRA_PATH:-none}"\n'
+		);
+
+		const result = await run(runner, ["bin-2", script]);
+		expect(result.code).toBe(0);
+		const log = await fs.readFile(path.join(dir, "logs", "bin-2.log"), "utf8");
+		expect(log).toContain("the override ran");
+		expect(log).toContain(`first=${binDir}`);
+		// The variable that carries the entries in is not left for the script.
+		expect(log).toContain("leak=none");
+	});
+
+	it("runs a script with no #! line when extraPath is set", async () => {
+		await writeRunner({ extraPath: [path.join(dir, "bin")] });
+		const script = await job("bare.sh", "echo ran without a shebang\n");
+
+		const result = await run(runner, ["bare-1", script]);
+		expect(result.code).toBe(0);
+		const log = await fs.readFile(path.join(dir, "logs", "bare-1.log"), "utf8");
+		expect(log).toContain("ran without a shebang");
+	});
+
 	it("skips a run with exit 75 while another holds the lock", async () => {
 		await writeRunner();
 		const slow = await job("slow.sh", "#!/bin/sh\nsleep 2\n");

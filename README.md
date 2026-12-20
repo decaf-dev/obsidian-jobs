@@ -113,7 +113,9 @@ Each run gets:
 
 Jobs run under your **login shell**, which reads `.zprofile` (or `.bash_profile`) but **not** `.zshrc` — that file is only read by interactive shells. Homebrew's installer writes to `.zprofile`, so `/opt/homebrew/bin` is normally on the path. Tools you set up in `.zshrc` will not be.
 
-If something is missing, either add its directory to **Extra PATH entries** in settings or use an absolute path in your script. The settings tab shows the exact `PATH` your scheduled jobs will see.
+If something is missing, either add its directory to **Extra PATH entries** in settings or use an absolute path in your script. Those entries are searched first, so one can also replace a system command with a newer copy, and a leading `~` stands for your home folder.
+
+The settings tab shows the exact `PATH` your jobs will see under **Effective PATH**. **Run now** starts from the same bare environment as a scheduled run, so it finds the same commands.
 
 ---
 

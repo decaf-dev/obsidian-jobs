@@ -171,7 +171,7 @@ export class JobsSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Extra PATH entries",
-						desc: "Colon-separated directories prepended to PATH. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a scheduled job.",
+						desc: "Colon-separated folders searched before anything else on PATH. A leading ~ stands for your home folder. Useful because a login shell reads .zprofile but not .zshrc, so tools set up there are invisible to a job.",
 						control: {
 							type: "text",
 							key: "extraPath" satisfies ControlKey,
@@ -180,7 +180,7 @@ export class JobsSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Effective PATH",
-						desc: "Where a scheduled job looks for the commands it runs, in order.",
+						desc: "Where a job looks for the commands it runs, in order. Scheduled runs and Run now both use this list.",
 						searchable: false,
 						render: (setting: Setting) =>
 							mountUnderDesc(setting, PathList, { store: this.getStore() }),

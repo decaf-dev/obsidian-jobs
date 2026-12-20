@@ -13,6 +13,7 @@ Entries are grouped by date rather than by version.
 -   **The plugin is renamed from Cron Jobs to Jobs.** Its id is now `jobs`, the scripts folder is `<vault>/.obsidian/jobs`, and scripts are given `OBSIDIAN_JOB_ID` in place of `OBSIDIAN_CRON_JOB_ID`. Nothing is migrated: move your scripts from `.obsidian/cron` to `.obsidian/jobs`, and remove the old `# BEGIN obsidian-cron-jobs` block from your crontab by hand
 -   **Schedules are chosen from a picker rather than written as cron expressions.** The choices are every 5 to 30 minutes, every 1 to 12 hours, every day, every week on chosen days, every month on a chosen day, and only at login. Intervals are pinned to the clock, so "every 15 minutes" means :00, :15, :30 and :45
 -   A run that falls due while the Mac is asleep now happens on wake, where cron skipped it
+-   **Run now** starts from the same bare environment as a scheduled run, rather than from Obsidian's own. Started from a terminal, Obsidian carries that terminal's `PATH` and variables, so a script could pass under Run now and fail on its schedule
 -   A job saved by an earlier version, whose schedule is a cron expression, is given the default schedule and turned off rather than started on a schedule nobody chose
 -   `data.json` is read as untrusted input: a value that is missing or of the wrong type falls back to its default, field by field, and a job whose id could name a path is dropped
 
@@ -24,6 +25,12 @@ Entries are grouped by date rather than by version.
 -   **Run at background priority**, which asks macOS to treat scheduled runs as background work
 -   A per-job error when launchd will not load a job, for example because it is switched off under Login Items
 -   Jobs left behind by a vault that has since been moved or deleted are unloaded and removed the next time the plugin loads
+
+### Fixed
+
+-   **Extra PATH entries** are searched first, as the setting says. They were added before the login shell started, which then moved them behind the system and Homebrew directories, so an entry could supply a missing command but never replace a system one
+-   A leading `~` in an **Extra PATH** entry now means your home folder. It was passed through as a literal `~`, which matches nothing
+-   **Effective PATH** shows what a job really gets. It was read from inside Obsidian, so it could list directories inherited from a terminal, and it left the Extra PATH entries out of order
 
 ### Removed
 

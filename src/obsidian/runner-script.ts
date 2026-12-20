@@ -136,19 +136,27 @@ exec >> "$LOG" 2>&1
 cd "$VAULT" || exit 1
 printf '\\n===== %s  start %s =====\\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$JOB_ID"
 
-if [ -n "$EXTRA_PATH" ]; then
-	PATH="$EXTRA_PATH:$PATH"
-	export PATH
-fi
-
 # The script path travels as an environment variable rather than being spliced
 # into the -c string, so no filename can be reinterpreted as shell syntax.
 # Note that -l sources .zprofile/.bash_profile but not .zshrc/.bashrc, which
 # are interactive-only.
-OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
-OBSIDIAN_JOB_ID="$JOB_ID" \\
-OBSIDIAN_VAULT_PATH="$VAULT" \\
-	"$LOGIN_SHELL" -l -c 'exec "$OBSIDIAN_JOB_SCRIPT"'
+#
+# The extra PATH entries are put in front inside the login shell, once it has
+# read the profile. Added any earlier they do not stay in front: /etc/zprofile
+# rebuilds PATH with the system directories first, and the profile then puts
+# its own ahead of those.
+if [ -n "$EXTRA_PATH" ]; then
+	OBSIDIAN_JOBS_EXTRA_PATH="$EXTRA_PATH" \\
+	OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
+	OBSIDIAN_JOB_ID="$JOB_ID" \\
+	OBSIDIAN_VAULT_PATH="$VAULT" \\
+		"$LOGIN_SHELL" -l -c 'exec /usr/bin/env -u OBSIDIAN_JOBS_EXTRA_PATH PATH="$OBSIDIAN_JOBS_EXTRA_PATH:$PATH" "$OBSIDIAN_JOB_SCRIPT"'
+else
+	OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
+	OBSIDIAN_JOB_ID="$JOB_ID" \\
+	OBSIDIAN_VAULT_PATH="$VAULT" \\
+		"$LOGIN_SHELL" -l -c 'exec "$OBSIDIAN_JOB_SCRIPT"'
+fi
 STATUS=$?
 
 printf '===== %s  exit %s =====\\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$STATUS"

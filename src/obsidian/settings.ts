@@ -38,7 +38,7 @@ export interface Job {
 export interface JobsSettings {
 	version: 2;
 	jobs: Job[];
-	/** Prepended to PATH inside the runner. */
+	/** Searched before the rest of PATH. A leading ~ is the home folder. */
 	extraPath: string[];
 	logMaxBytes: number;
 	/** Asks launchd to treat scheduled runs as background work. */
