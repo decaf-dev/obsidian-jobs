@@ -68,15 +68,21 @@ export function getHelperPaths(home: string = os.homedir()): HelperPaths {
 
 // --- launchers ---------------------------------------------------------------
 //
-// macOS lists a background job under the name of the app its program sits in,
-// so every job started straight from the helper is listed as "Obsidian Jobs"
-// and a row in Login Items says nothing about which job it is.
+// The helper has no known developer, and macOS titles the row for such a job
+// with the file name of the program launchd starts. The helper's program is
+// called `applet`, the name `osacompile` gives everything it builds, so a job
+// started straight from the helper is a row called "applet" in App Background
+// Activity, and so is every other job.
 //
 // A launcher gives a job its own name without giving it its own program. It
-// is a folder named after the job, "Obsidian Job (Backup).app", holding one
-// link to the helper's contents. macOS reads the name from the folder and
+// is an app folder named after the job, "Obsidian Job (Backup).app", and all
+// it holds is links: one to each part of the helper's contents, and one to
+// the helper's program under the job's name. macOS shows the link's name and
 // runs the helper's code, signature and all, so the folder access granted to
 // the helper covers every launcher and nobody is asked again per job.
+//
+// The folder is not optional. Started through a bare link with no app folder
+// around it, the helper cannot find its own contents and never finishes.
 
 const LAUNCHER_PREFIX = "Obsidian Job";
 /** Well under the 255 bytes a file name may have, with room for the prefix. */
@@ -122,8 +128,10 @@ export function getLauncherPaths(
 	jobName: string
 ): LauncherPaths {
 	const dir = path.join(helper.launchersDir, vault, jobId);
-	const app = path.join(dir, `${launcherName(jobName)}.app`);
-	return { dir, app, executable: path.join(app, "Contents", "MacOS", "applet") };
+	const name = launcherName(jobName);
+	const app = path.join(dir, `${name}.app`);
+	// The file name is what macOS shows, so it carries the job's name too.
+	return { dir, app, executable: path.join(app, "Contents", "MacOS", name) };
 }
 
 async function entriesOf(dir: string): Promise<string[]> {
@@ -141,9 +149,39 @@ async function entriesOf(dir: string): Promise<string[]> {
  * the job has been loaded under the new one. See `pruneLauncherNames`.
  */
 export async function ensureLauncher(launcher: LauncherPaths, helper: HelperPaths): Promise<void> {
-	const target = path.join(helper.app, "Contents");
-	const link = path.join(launcher.app, "Contents");
-	await fs.mkdir(launcher.app, { recursive: true });
+	const source = path.join(helper.app, "Contents");
+	const contents = path.join(launcher.app, "Contents");
+	const programs = path.dirname(launcher.executable);
+
+	// Up to 0.8.0 `Contents` was itself a link to the helper's, and launchd ran
+	// the job as `Contents/MacOS/applet`. It goes on starting that path until
+	// the job is loaded again, which waits for a run in progress, so the old
+	// name is kept alongside the new one. `pruneLauncherNames` takes it away.
+	const earlier = await isLink(contents);
+	if (earlier) await fs.rm(contents, { force: true });
+
+	await fs.mkdir(programs, { recursive: true });
+	if (earlier) await linkTo(path.join(programs, path.basename(helper.executable)), helper.executable);
+	await linkTo(launcher.executable, helper.executable);
+
+	// Everything else the helper is made of: its settings, its script and its
+	// signature. Linked rather than copied, so the launcher is the helper as
+	// far as macOS is concerned, and stays so when the helper is rebuilt.
+	for (const entry of await fs.readdir(source)) {
+		if (entry === path.basename(programs)) continue;
+		await linkTo(path.join(contents, entry), path.join(source, entry));
+	}
+}
+
+async function isLink(file: string): Promise<boolean> {
+	try {
+		return (await fs.lstat(file)).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+async function linkTo(link: string, target: string): Promise<void> {
 	try {
 		if ((await fs.readlink(link)) === target) return;
 	} catch {
@@ -155,7 +193,8 @@ export async function ensureLauncher(launcher: LauncherPaths, helper: HelperPath
 
 /**
  * Clears out the launchers a job had under earlier names, once launchd has
- * been pointed at the current one.
+ * been pointed at the current one. That includes the program name an earlier
+ * version ran the job by, inside the current launcher.
  *
  * Removing a launcher never reaches the helper: the link is deleted, not what
  * it points at.
@@ -164,6 +203,16 @@ export async function pruneLauncherNames(launcher: LauncherPaths): Promise<void>
 	const current = path.basename(launcher.app);
 	for (const entry of await entriesOf(launcher.dir)) {
 		if (entry !== current) await fs.rm(path.join(launcher.dir, entry), { recursive: true, force: true });
+	}
+
+	const programs = path.dirname(launcher.executable);
+	for (const entry of await entriesOf(programs)) {
+		if (entry === path.basename(launcher.executable)) continue;
+		// Links only. A launcher holds nothing else, and should this folder
+		// ever be reached through a link to the helper's own, the helper's
+		// program is a real file and is left where it is.
+		const file = path.join(programs, entry);
+		if (await isLink(file)) await fs.rm(file, { force: true });
 	}
 }
 

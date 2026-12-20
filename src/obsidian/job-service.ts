@@ -804,7 +804,7 @@ export class JobService {
 			if (!isSchedulable(job, script, ignored)) continue;
 
 			const label = agentLabel(this.key, job.id);
-			// Reached through a folder named after the job, so that is the name
+			// Reached through a program named after the job, so that is the name
 			// macOS lists it under. See the launchers in `helper-app.ts`.
 			const launcher = getLauncherPaths(this.helper, this.key, job.id, job.name);
 			const runAtLoad = job.schedule.kind === "login" || job.runAtLogin;

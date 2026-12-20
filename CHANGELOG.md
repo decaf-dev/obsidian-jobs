@@ -33,6 +33,7 @@ Entries are grouped by date rather than by version.
 
 ### Fixed
 
+-   **A job is listed in macOS under its own name.** Under **App Background Activity** every job showed as "applet", the file name of the helper app's program, because that file name is what macOS shows for an app with no known developer. Each job is now started through a program named **Obsidian Job (\<job name\>)**. It is still the helper's own code, so folder access is not asked for again. Jobs that are already loaded are switched over the next time the plugin loads
 -   **Extra PATH entries** are searched first, as the setting says. They were added before the login shell started, which then moved them behind the system and Homebrew directories, so an entry could supply a missing command but never replace a system one
 -   A leading `~` in an **Extra PATH** entry now means your home folder. It was passed through as a literal `~`, which matches nothing
 -   **Effective PATH** shows what a job really gets. It was read from inside Obsidian, so it could list directories inherited from a terminal, and it left the Extra PATH entries out of order
