@@ -298,24 +298,30 @@
 					<button
 						bind:this={menuButton}
 						type="button"
-						class="jobs-menu"
-						aria-label="Actions for {job.name}"
+						class="clickable-icon"
+						aria-label="More options"
 						aria-haspopup="menu"
-						title="Run, stop, logs and more"
 						onclick={() => void openMenu()}
 					>
+						<!-- Lucide's ellipsis-vertical, drawn the way Obsidian draws its
+						     own icons: the svg-icon class takes the theme's icon size
+						     and stroke width. -->
 						<svg
 							xmlns="http://www.w3.org/2000/svg"
-							width="20"
-							height="20"
+							class="svg-icon"
+							width="24"
+							height="24"
 							viewBox="0 0 24 24"
-							fill="currentColor"
-							stroke="none"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
 							aria-hidden="true"
 						>
-							<circle cx="12" cy="5" r="1.8" />
-							<circle cx="12" cy="12" r="1.8" />
-							<circle cx="12" cy="19" r="1.8" />
+							<circle cx="12" cy="5" r="1" />
+							<circle cx="12" cy="12" r="1" />
+							<circle cx="12" cy="19" r="1" />
 						</svg>
 					</button>
 				</div>
@@ -475,13 +481,6 @@
 	   the part that can actually be seen. */
 	.jobs-toggle .checkbox-container:has(input:focus-visible) {
 		outline: var(--toggle-s-border-width) solid var(--background-modifier-border-focus);
-	}
-
-	/* Keeps Obsidian's own button chrome, so it reads as a button like any
-	   other in the settings. Only the icon's colour is pinned, since a bare
-	   SVG would otherwise take whatever the button's text colour happens to be. */
-	.jobs-menu {
-		color: var(--text-normal);
 	}
 
 	.jobs-remove {
