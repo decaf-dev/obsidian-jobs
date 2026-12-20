@@ -8,6 +8,10 @@ on:
 jobs:
     build:
         runs-on: ubuntu-latest
+        # Creating the release and uploading its files needs write access to
+        # the repository's contents. The default token is read-only.
+        permissions:
+            contents: write
         steps:
             - uses: actions/checkout@v2
 
