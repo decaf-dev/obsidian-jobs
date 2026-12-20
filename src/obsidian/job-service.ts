@@ -14,10 +14,15 @@ import {
 	ENV_VAULT_PATH,
 	accessFilePath,
 	ensureHelperApp,
+	ensureLauncher,
 	getHelperPaths,
+	getLauncherPaths,
+	pruneLaunchers,
 	readAccessState,
+	removeVaultLaunchers,
+	removeVaultLaunchersSync,
 } from "./helper-app";
-import type { AccessState } from "./helper-app";
+import type { AccessState, LauncherPaths } from "./helper-app";
 import { createIgnoreRules } from "./ignore-rules";
 import type { IgnoreRules } from "./ignore-rules";
 import {
@@ -75,6 +80,8 @@ export interface JobView {
 
 interface DesiredAgent extends AgentFiles {
 	jobId: string;
+	/** The named folder this job's program is reached through. */
+	launcher: LauncherPaths;
 }
 
 const POLL_INTERVAL_MS = 30_000;
@@ -211,6 +218,7 @@ export class JobService {
 	teardownAgentsSync(): void {
 		if (this.paths === null || this.platform !== "darwin") return;
 		removeAgentsSync(this.agentsDir, this.domain, vaultLabelPrefix(this.key));
+		removeVaultLaunchersSync(this.helper, this.key);
 	}
 
 	// --- state -------------------------------------------------------------
@@ -624,9 +632,12 @@ export class JobService {
 			if (!isSchedulable(job, script, ignored)) continue;
 
 			const label = agentLabel(this.key, job.id);
+			// Reached through a folder named after the job, so that is the name
+			// macOS lists it under. See the launchers in `helper-app.ts`.
+			const launcher = getLauncherPaths(this.helper, this.key, job.id, job.name);
 			const options = {
 				label,
-				program: this.helper.executable,
+				program: launcher.executable,
 				environment: {
 					...this.helperEnvironment(paths),
 					[ENV_JOB_ID]: job.id,
@@ -640,6 +651,7 @@ export class JobService {
 			try {
 				agents.set(label, {
 					jobId: job.id,
+					launcher,
 					plist: buildAgentPlist({ ...options, runAtLoad }),
 					loadPlist: buildAgentPlist({ ...options, runAtLoad: false }),
 				});
@@ -671,7 +683,8 @@ export class JobService {
 
 		const desired = this.buildAgents();
 		// The whole file takes part, so anything launchd would read differently
-		// triggers a sync, and a rename or a reorder, which it never sees, does
+		// triggers a sync. That includes a rename, because the job's name is
+		// in the path of its program. A reorder, which launchd never sees, does
 		// not.
 		const signature = JSON.stringify([...desired].map(([label, agent]) => [label, agent.plist]));
 		if (!options.force && signature === this.lastSignature) return;
@@ -700,11 +713,17 @@ export class JobService {
 		for (const [label, agent] of desired) {
 			if (this.disposed) return;
 			try {
+				await ensureLauncher(agent.launcher, this.helper);
 				await installAgent(this.agentsDir, this.domain, label, agent);
 			} catch (error) {
 				errors.set(agent.jobId, message(error));
 			}
 		}
+
+		// Launchers of jobs that are no longer loaded. Tidying only: one left
+		// behind is an empty folder that nothing runs.
+		const loaded = new Set([...desired.values()].map((agent) => agent.jobId));
+		await pruneLaunchers(this.helper, this.key, loaded).catch(() => undefined);
 
 		const newFailures = [...errors.keys()].filter((id) => !this.agentErrors.has(id));
 		if (newFailures.length === 1) {
@@ -740,6 +759,7 @@ export class JobService {
 			try {
 				const labels = await listAgentLabels(this.agentsDir, vaultLabelPrefix(this.key));
 				for (const label of labels) await removeAgent(this.agentsDir, this.domain, label);
+				await removeVaultLaunchers(this.helper, this.key);
 				this.lastSignature = null;
 				this.agentErrors = new Map();
 				new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
@@ -772,6 +792,7 @@ export class JobService {
 					if (vault === null || vault === "") continue;
 					if (!(await isGone(vault))) continue;
 					await removeAgent(this.agentsDir, this.domain, label);
+					await removeVaultLaunchers(this.helper, parsed.vaultKey);
 				}
 			} catch {
 				// Housekeeping for other vaults: never worth interrupting this one.

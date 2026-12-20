@@ -1,3 +1,4 @@
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -45,6 +46,8 @@ export interface HelperPaths {
 	versionFile: string;
 	/** One small file per vault, saying whether scheduled runs can reach it. */
 	accessDir: string;
+	/** One folder per vault, holding a named launcher for each loaded job. */
+	launchersDir: string;
 }
 
 export function getHelperPaths(home: string = os.homedir()): HelperPaths {
@@ -58,7 +61,126 @@ export function getHelperPaths(home: string = os.homedir()): HelperPaths {
 		launchScript: path.join(resources, "launch.sh"),
 		versionFile: path.join(resources, "obsidian-jobs-version"),
 		accessDir: path.join(root, "access"),
+		launchersDir: path.join(root, "launchers"),
 	};
+}
+
+// --- launchers ---------------------------------------------------------------
+//
+// macOS lists a background job under the name of the app its program sits in,
+// so every job started straight from the helper is listed as "Obsidian Jobs"
+// and a row in Login Items says nothing about which job it is.
+//
+// A launcher gives a job its own name without giving it its own program. It
+// is a folder named after the job, "Obsidian Job (Backup).app", holding one
+// link to the helper's contents. macOS reads the name from the folder and
+// runs the helper's code, signature and all, so the folder access granted to
+// the helper covers every launcher and nobody is asked again per job.
+
+const LAUNCHER_PREFIX = "Obsidian Job";
+/** Well under the 255 bytes a file name may have, with room for the prefix. */
+const LAUNCHER_NAME_MAX_BYTES = 120;
+
+/**
+ * The name macOS shows for a job, as a folder name can carry it.
+ *
+ * A slash would split the path and macOS shows a colon as one, so both become
+ * a dash. Control characters cannot go into the job's launchd file at all.
+ */
+export function launcherName(jobName: string): string {
+	let cleaned = "";
+	for (const character of jobName) {
+		const code = character.codePointAt(0) ?? 0;
+		if (character === "/" || character === ":") cleaned += "-";
+		else if (code < 0x20 || code === 0x7f || code === 0xfffe || code === 0xffff) cleaned += " ";
+		else cleaned += character;
+	}
+	cleaned = cleaned.replace(/\s+/g, " ").trim();
+
+	let kept = "";
+	for (const character of cleaned) {
+		if (Buffer.byteLength(kept + character) > LAUNCHER_NAME_MAX_BYTES) break;
+		kept += character;
+	}
+	kept = kept.trim();
+	return `${LAUNCHER_PREFIX} (${kept === "" ? "Untitled" : kept})`;
+}
+
+export interface LauncherPaths {
+	/** `launchers/<vault>/<job id>`: holds this job's launcher and nothing else. */
+	dir: string;
+	app: string;
+	/** What launchd runs for this job. */
+	executable: string;
+}
+
+export function getLauncherPaths(
+	helper: HelperPaths,
+	vault: string,
+	jobId: string,
+	jobName: string
+): LauncherPaths {
+	const dir = path.join(helper.launchersDir, vault, jobId);
+	const app = path.join(dir, `${launcherName(jobName)}.app`);
+	return { dir, app, executable: path.join(app, "Contents", "MacOS", "applet") };
+}
+
+async function entriesOf(dir: string): Promise<string[]> {
+	try {
+		return await fs.readdir(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+/**
+ * Makes a job's launcher, and clears out the one it had under an earlier name.
+ *
+ * Removing a launcher never reaches the helper: the link is deleted, not what
+ * it points at.
+ */
+export async function ensureLauncher(launcher: LauncherPaths, helper: HelperPaths): Promise<void> {
+	const current = path.basename(launcher.app);
+	for (const entry of await entriesOf(launcher.dir)) {
+		if (entry !== current) await fs.rm(path.join(launcher.dir, entry), { recursive: true, force: true });
+	}
+
+	const target = path.join(helper.app, "Contents");
+	const link = path.join(launcher.app, "Contents");
+	await fs.mkdir(launcher.app, { recursive: true });
+	try {
+		if ((await fs.readlink(link)) === target) return;
+	} catch {
+		// Missing, or something other than a link: replaced below either way.
+	}
+	await fs.rm(link, { recursive: true, force: true });
+	await fs.symlink(target, link);
+}
+
+/** Removes the launchers of a vault's jobs that are no longer loaded. */
+export async function pruneLaunchers(
+	helper: HelperPaths,
+	vault: string,
+	keep: ReadonlySet<string>
+): Promise<void> {
+	const dir = path.join(helper.launchersDir, vault);
+	for (const jobId of await entriesOf(dir)) {
+		if (!keep.has(jobId)) await fs.rm(path.join(dir, jobId), { recursive: true, force: true });
+	}
+}
+
+export async function removeVaultLaunchers(helper: HelperPaths, vault: string): Promise<void> {
+	await fs.rm(path.join(helper.launchersDir, vault), { recursive: true, force: true });
+}
+
+/** For `onunload`, which cannot wait on a promise. */
+export function removeVaultLaunchersSync(helper: HelperPaths, vault: string): void {
+	try {
+		nodeFs.rmSync(path.join(helper.launchersDir, vault), { recursive: true, force: true });
+	} catch {
+		// Left behind at worst: an empty folder that the next load clears.
+	}
 }
 
 /** Names of the variables a job's property list hands to the helper. */

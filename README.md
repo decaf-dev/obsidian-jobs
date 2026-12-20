@@ -121,7 +121,7 @@ The settings tab shows the exact `PATH` your jobs will see under **Effective PAT
 
 ## What it puts on your Mac
 
-Three things, all outside your vault and all removable.
+Four things, all outside your vault and all removable.
 
 **One file per enabled job in `~/Library/LaunchAgents`.** This is the folder launchd reads at login, which is what brings your jobs back after a restart. Each file is named after the job:
 
@@ -132,6 +132,8 @@ com.github.decaf-dev.obsidian-jobs.<vault>.<job id>.plist
 `<vault>` is a short code derived from the vault's path, so two vaults never touch each other's jobs. Files in that folder that do not start with `com.github.decaf-dev.obsidian-jobs.` are never read, changed or removed.
 
 **A small helper app**, at `~/Library/Application Support/Obsidian Jobs/Obsidian Jobs.app`. Every scheduled run starts through it; the next section explains why. It is built on your own Mac the first time the plugin loads, with tools that ship with macOS, and is shared by all your vaults. It has no window and does nothing when opened by hand.
+
+**A named launcher for each enabled job**, in `~/Library/Application Support/Obsidian Jobs/launchers/`. It is a folder called `Obsidian Job (<job name>).app` holding one link to the helper app, and it exists so macOS lists each job by name rather than listing them all as "Obsidian Jobs". It is the helper's own code, so the folder access you give the helper covers every job. Renaming a job renames its launcher, and turning a job off removes it.
 
 **A record of whether scheduled jobs can reach each vault**, in `~/Library/Application Support/Obsidian Jobs/access/`.
 
@@ -164,7 +166,7 @@ The same prompt appears if a script reaches into a guarded folder that the vault
 
 ### Login Items
 
-macOS keeps a list of things allowed to run in the background, under **System Settings > General > Login Items & Extensions**, and may notify you when a job is first enabled. If the entry for these jobs is switched off there, launchd refuses to load them. Each affected job says so in its row; switch the entry back on and use **Rescan jobs folder**.
+macOS keeps a list of things allowed to run in the background, under **System Settings > General > Login Items & Extensions**, and may notify you when a job is first enabled. Each job is listed there under its own name, as **Obsidian Job (\<job name\>)**. If a job's entry is switched off there, launchd refuses to load it. The job says so in its row; switch the entry back on and use **Rescan jobs folder**.
 
 ### Quitting versus disabling
 

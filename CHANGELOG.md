@@ -24,6 +24,7 @@ Entries are grouped by date rather than by version.
 -   **Also run at login** on each job, and an **Only at login** schedule, in place of the `@reboot` macro
 -   **Run at background priority**, on by default, which asks macOS to treat scheduled runs as background work so a heavy job gives way to whatever you are doing
 -   A per-job error when launchd will not load a job, for example because it is switched off under Login Items
+-   Each job is listed in macOS under its own name, as **Obsidian Job (\<job name\>)**, in Login Items and in the notice macOS shows when a background item is added. A slash or colon in the name is shown as a dash
 -   Jobs left behind by a vault that has since been moved or deleted are unloaded and removed the next time the plugin loads
 
 ### Fixed

@@ -13,9 +13,15 @@ import {
 	buildAppleScript,
 	buildLaunchScript,
 	ensureHelperApp,
+	ensureLauncher,
 	getHelperPaths,
+	getLauncherPaths,
+	launcherName,
 	parseAccessState,
+	pruneLaunchers,
 	readAccessState,
+	removeVaultLaunchers,
+	removeVaultLaunchersSync,
 } from "../src/obsidian/helper-app";
 
 let dir: string;
@@ -35,6 +41,99 @@ describe("getHelperPaths", () => {
 		expect(paths.executable).toBe(`${paths.app}/Contents/MacOS/applet`);
 		expect(paths.launchScript.startsWith(`${paths.app}/`)).toBe(true);
 		expect(accessFilePath(paths, "0a1b2c3d")).toBe(`${paths.root}/access/0a1b2c3d`);
+	});
+});
+
+describe("launcherName", () => {
+	it("names a job so macOS can list it by what it is", () => {
+		expect(launcherName("Slow")).toBe("Obsidian Job (Slow)");
+		expect(launcherName("  Nightly   backup ")).toBe("Obsidian Job (Nightly backup)");
+	});
+
+	it("replaces what a folder name cannot carry", () => {
+		expect(launcherName("Backup / Nightly sync")).toBe("Obsidian Job (Backup - Nightly sync)");
+		expect(launcherName("Sync: photos")).toBe("Obsidian Job (Sync- photos)");
+		expect(launcherName("tab\there\u0007")).toBe("Obsidian Job (tab here)");
+	});
+
+	it("falls back when nothing usable is left", () => {
+		expect(launcherName("")).toBe("Obsidian Job (Untitled)");
+		expect(launcherName(" \n ")).toBe("Obsidian Job (Untitled)");
+	});
+
+	it("keeps a long name inside what a file name may hold, without cutting a character in half", () => {
+		const name = launcherName("備".repeat(200));
+		expect(Buffer.byteLength(`${name}.app`)).toBeLessThanOrEqual(255);
+		expect(name.endsWith("備)")).toBe(true);
+	});
+});
+
+describe("launchers", () => {
+	// A stand-in for the built helper: launchers only ever link to it.
+	async function fakeHelper() {
+		const helper = getHelperPaths(dir);
+		await fs.mkdir(path.dirname(helper.executable), { recursive: true });
+		await fs.writeFile(helper.executable, "#!/bin/sh\n", { mode: 0o755 });
+		return helper;
+	}
+
+	it("puts each job's launcher in its own folder under the vault's", () => {
+		const helper = getHelperPaths("/Users/me");
+		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-sh-abc123", "Slow");
+		expect(launcher.dir).toBe(`${helper.root}/launchers/0a1b2c3d/slow-sh-abc123`);
+		expect(launcher.app).toBe(`${launcher.dir}/Obsidian Job (Slow).app`);
+		expect(launcher.executable).toBe(`${launcher.app}/Contents/MacOS/applet`);
+	});
+
+	it("reaches the helper's program through a folder named after the job", async () => {
+		const helper = await fakeHelper();
+		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow");
+		await ensureLauncher(launcher, helper);
+
+		expect(await fs.realpath(launcher.executable)).toBe(await fs.realpath(helper.executable));
+		expect(await fs.readlink(path.join(launcher.app, "Contents"))).toBe(path.join(helper.app, "Contents"));
+		// Asking again changes nothing.
+		await ensureLauncher(launcher, helper);
+		expect(await fs.readdir(launcher.dir)).toEqual(["Obsidian Job (Slow).app"]);
+	});
+
+	it("follows a rename, and leaves the helper alone when clearing the old name", async () => {
+		const helper = await fakeHelper();
+		await ensureLauncher(getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow"), helper);
+		await ensureLauncher(getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slower"), helper);
+
+		expect(await fs.readdir(path.join(helper.launchersDir, "0a1b2c3d", "slow-1"))).toEqual([
+			"Obsidian Job (Slower).app",
+		]);
+		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
+	});
+
+	it("repairs a launcher whose link points somewhere else", async () => {
+		const helper = await fakeHelper();
+		const launcher = getLauncherPaths(helper, "0a1b2c3d", "slow-1", "Slow");
+		await fs.mkdir(launcher.app, { recursive: true });
+		await fs.symlink("/nowhere", path.join(launcher.app, "Contents"));
+
+		await ensureLauncher(launcher, helper);
+		expect(await fs.readlink(path.join(launcher.app, "Contents"))).toBe(path.join(helper.app, "Contents"));
+	});
+
+	it("removes the launchers of jobs that are no longer loaded, for one vault only", async () => {
+		const helper = await fakeHelper();
+		await ensureLauncher(getLauncherPaths(helper, "aaaaaaaa", "keep-1", "Keep"), helper);
+		await ensureLauncher(getLauncherPaths(helper, "aaaaaaaa", "drop-1", "Drop"), helper);
+		await ensureLauncher(getLauncherPaths(helper, "bbbbbbbb", "drop-1", "Other vault"), helper);
+
+		await pruneLaunchers(helper, "aaaaaaaa", new Set(["keep-1"]));
+		expect(await fs.readdir(path.join(helper.launchersDir, "aaaaaaaa"))).toEqual(["keep-1"]);
+		expect(await fs.readdir(path.join(helper.launchersDir, "bbbbbbbb"))).toEqual(["drop-1"]);
+		// A vault with no launchers yet is not an error.
+		await pruneLaunchers(helper, "cccccccc", new Set());
+
+		await removeVaultLaunchers(helper, "aaaaaaaa");
+		removeVaultLaunchersSync(helper, "bbbbbbbb");
+		expect(await fs.readdir(helper.launchersDir)).toEqual([]);
+		expect((await fs.stat(helper.executable)).isFile()).toBe(true);
 	});
 });
 
@@ -168,6 +267,29 @@ describe.skipIf(process.platform !== "darwin")("ensureHelperApp", () => {
 
 		// No build leftovers beside the app.
 		expect((await fs.readdir(paths.root)).sort()).toEqual(["Obsidian Jobs.app", "access"]);
+	});
+
+	it("runs as the same program through a job's launcher", async () => {
+		const paths = getHelperPaths(dir);
+		await ensureHelperApp(paths);
+		const launcher = getLauncherPaths(paths, "0a1b2c3d", "slow-1", "Slow");
+		await ensureLauncher(launcher, paths);
+
+		// The same code, so macOS applies the access it gave the helper. The
+		// strict check, which is for apps as shipped, objects to the link
+		// itself; what a running program is judged by is its signature.
+		expect(await identity(launcher.app)).toBe(await identity(paths.app));
+		expect((await run("/usr/bin/codesign", ["--verify", "--no-strict", launcher.app])).code).toBe(0);
+
+		// And it still finds the launch script beside it.
+		const runner = path.join(dir, "_runner.sh");
+		await fs.writeFile(runner, "#!/bin/sh\n");
+		const accessFile = accessFilePath(paths, "0a1b2c3d");
+		const result = await run(launcher.executable, [], {
+			env: { ...process.env, [ENV_RUNNER]: runner, [ENV_ACCESS_FILE]: accessFile },
+		});
+		expect(result.code).toBe(0);
+		expect((await readAccessState(accessFile))?.state).toBe("ok");
 	});
 
 	it("leaves an app that is already right alone, so macOS keeps its access", async () => {
