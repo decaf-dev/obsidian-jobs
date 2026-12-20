@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { moveJob } from "../src/obsidian/reorder";
+import { moveJob, moveShownJob } from "../src/obsidian/reorder";
 import type { Job } from "../src/obsidian/settings";
 
 function job(fileName: string): Job {
@@ -98,5 +98,47 @@ describe("moveJob", () => {
 
 	it("reports no change for an empty list", () => {
 		expect(moveJob([], "anything", 0)).toBeNull();
+	});
+});
+
+describe("moveShownJob", () => {
+	/** a.sh, x.sh, b.sh, y.sh, c.sh, with x.sh and y.sh not shown. */
+	const mixed = () => ["a.sh", "x.sh", "b.sh", "y.sh", "c.sh"].map(job);
+	const isShown = (entry: Job) => !/^[xy]\.sh$/.test(entry.fileName);
+	const shown = (jobs: readonly Job[] | null) => names((jobs ?? []).filter(isShown));
+
+	it("moves a job down to the position it was dropped at on screen", () => {
+		const result = moveShownJob(mixed(), isShown, idOf("a.sh"), 2);
+		expect(shown(result)).toEqual(["b.sh", "c.sh", "a.sh"]);
+	});
+
+	it("moves a job up to the position it was dropped at on screen", () => {
+		const result = moveShownJob(mixed(), isShown, idOf("c.sh"), 0);
+		expect(shown(result)).toEqual(["c.sh", "a.sh", "b.sh"]);
+	});
+
+	it("moves a job by one place past a job that is not shown", () => {
+		expect(shown(moveShownJob(mixed(), isShown, idOf("a.sh"), 1))).toEqual(["b.sh", "a.sh", "c.sh"]);
+		expect(shown(moveShownJob(mixed(), isShown, idOf("c.sh"), 1))).toEqual(["a.sh", "c.sh", "b.sh"]);
+	});
+
+	it("keeps every job, shown or not", () => {
+		const result = moveShownJob(mixed(), isShown, idOf("a.sh"), 2);
+		expect(names(result ?? []).sort()).toEqual(["a.sh", "b.sh", "c.sh", "x.sh", "y.sh"]);
+	});
+
+	it("clamps a drop past either end of the list on screen", () => {
+		expect(shown(moveShownJob(mixed(), isShown, idOf("a.sh"), 99))).toEqual(["b.sh", "c.sh", "a.sh"]);
+		expect(shown(moveShownJob(mixed(), isShown, idOf("c.sh"), -1))).toEqual(["c.sh", "a.sh", "b.sh"]);
+	});
+
+	it("reports no change for a drop on the job's own position", () => {
+		expect(moveShownJob(mixed(), isShown, idOf("b.sh"), 1)).toBeNull();
+		expect(moveShownJob(mixed(), isShown, idOf("a.sh"), Number.NaN)).toBeNull();
+	});
+
+	it("is the plain move when every job is shown", () => {
+		const result = moveShownJob(list(), () => true, idOf("a.sh"), 2);
+		expect(names(result ?? [])).toEqual(names(moveJob(list(), idOf("a.sh"), 2) ?? []));
 	});
 });

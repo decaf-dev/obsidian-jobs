@@ -1,20 +1,16 @@
 import { PluginSettingTab } from "obsidian";
 import type { App, Setting, SettingDefinitionItem } from "obsidian";
 import { mount, unmount } from "svelte";
+import IncludeList from "../svelte/IncludeList.svelte";
+import IncludePicker from "../svelte/IncludePicker.svelte";
 import JobList from "../svelte/JobList.svelte";
 import PathList from "../svelte/PathList.svelte";
 import type JobsPlugin from "../main";
-import { hasParentSegment, parseIgnoreList } from "./ignore-rules";
 import { createJobStore } from "../svelte/store.svelte";
 import { fileUrl, getJobPaths } from "./vault-paths";
 
 /** Keys handled by getControlValue / setControlValue below. */
-type ControlKey =
-	| "extraPath"
-	| "logMaxBytes"
-	| "backgroundPriority"
-	| "ignoredFolders"
-	| "ignoredFiles";
+type ControlKey = "extraPath" | "logMaxBytes" | "backgroundPriority";
 
 const BYTES_PER_MB = 1024 * 1024;
 /** The smallest limit `sanitizeSettings` accepts when it reads `data.json`. */
@@ -57,10 +53,6 @@ export class JobsSettingTab extends PluginSettingTab {
 				return Math.round((settings.logMaxBytes / BYTES_PER_MB) * 100) / 100;
 			case "backgroundPriority":
 				return settings.backgroundPriority;
-			case "ignoredFolders":
-				return settings.ignoredFolders.join(", ");
-			case "ignoredFiles":
-				return settings.ignoredFiles.join(", ");
 			default:
 				return undefined;
 		}
@@ -89,12 +81,6 @@ export class JobsSettingTab extends PluginSettingTab {
 			}
 			case "backgroundPriority":
 				await service.updateSettings({ backgroundPriority: value === true });
-				return;
-			case "ignoredFolders":
-				await service.updateSettings({ ignoredFolders: parseIgnoreList(String(value)) });
-				return;
-			case "ignoredFiles":
-				await service.updateSettings({ ignoredFiles: parseIgnoreList(String(value)) });
 				return;
 		}
 	}
@@ -160,23 +146,21 @@ export class JobsSettingTab extends PluginSettingTab {
 						},
 					},
 					{
-						name: "Ignored folders",
-						desc: "Comma-separated folders inside the jobs folder that are not scanned. A name on its own, like lib, skips every folder called that at any depth. A path, like archive/2024, skips only that one.",
-						control: {
-							type: "text",
-							key: "ignoredFolders" satisfies ControlKey,
-							defaultValue: "",
-							validate: rejectParentSegments,
-						},
-					},
-					{
-						name: "Ignored files",
-						desc: "Comma-separated scripts that are not turned into jobs. A name on its own, like _shared.sh, skips it wherever it appears. A path, like tools/wip.sh, skips only that one.",
-						control: {
-							type: "text",
-							key: "ignoredFiles" satisfies ControlKey,
-							defaultValue: "",
-							validate: rejectParentSegments,
+						name: "Include files",
+						desc: "The scripts in the jobs folder that are jobs. Pick one and every script you have not picked is left out of the list above and off its schedule. With none picked, every script is a job.",
+						aliases: ["Ignored folders", "Ignored files", "Exclude"],
+						// The choices are whatever the last scan found, and both
+						// halves redraw themselves from the store as that changes,
+						// which a control declared here could not: nothing rebuilds
+						// these definitions once the tab is open.
+						render: (setting: Setting) => {
+							const store = this.getStore();
+							const unmountPicker = mountAt(setting.controlEl, IncludePicker, { service, store });
+							const unmountList = mountUnderDesc(setting, IncludeList, { service, store });
+							return () => {
+								unmountPicker();
+								unmountList();
+							};
 						},
 					},
 				],
@@ -266,16 +250,6 @@ export class JobsSettingTab extends PluginSettingTab {
 			},
 		];
 	}
-}
-
-/**
- * The scan only ever compares these entries against paths it already found, so
- * a `..` cannot reach outside the jobs folder. It is still refused rather than
- * quietly dropped, because an entry written that way means something the
- * setting cannot do.
- */
-function rejectParentSegments(value: string): string | void {
-	if (hasParentSegment(value)) return "An entry cannot contain \"..\".";
 }
 
 /**

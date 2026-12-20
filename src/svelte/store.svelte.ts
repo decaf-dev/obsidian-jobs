@@ -6,6 +6,13 @@ export interface JobStore {
 	readonly diagnostics: Diagnostic[];
 	readonly blocked: boolean;
 	readonly resolvedPath: string | null;
+	/**
+	 * Every script in the jobs folder, included or not, in the scan's order.
+	 * Null until a scan has read the folder.
+	 */
+	readonly scripts: string[] | null;
+	/** The include list as saved. Empty means every script is a job. */
+	readonly includedFiles: string[];
 }
 
 /**
@@ -20,12 +27,16 @@ export function createJobStore(service: JobService): JobStore & { dispose(): voi
 	let diagnostics = $state<Diagnostic[]>(service.getDiagnostics());
 	let blocked = $state<boolean>(service.isBlocked());
 	let resolvedPath = $state<string | null>(service.getResolvedPath());
+	let scripts = $state<string[] | null>(service.getScriptNames());
+	let includedFiles = $state<string[]>(service.getIncludedFiles());
 
 	const unsubscribe = service.subscribe(() => {
 		views = service.getViews();
 		diagnostics = service.getDiagnostics();
 		blocked = service.isBlocked();
 		resolvedPath = service.getResolvedPath();
+		scripts = service.getScriptNames();
+		includedFiles = service.getIncludedFiles();
 	});
 
 	return {
@@ -40,6 +51,12 @@ export function createJobStore(service: JobService): JobStore & { dispose(): voi
 		},
 		get resolvedPath() {
 			return resolvedPath;
+		},
+		get scripts() {
+			return scripts;
+		},
+		get includedFiles() {
+			return includedFiles;
 		},
 		dispose: unsubscribe,
 	};

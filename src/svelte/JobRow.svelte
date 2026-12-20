@@ -186,10 +186,9 @@
 
 					{#if job.missing}
 						<!-- Only offered for a script the scan cannot see. A script that
-						     is gone is removed by the next rescan on its own, so this is
-						     here for the ignored one: still on disk, so it would come
-						     back from scratch otherwise, and only the user can say
-						     whether the job should go with it. -->
+						     is gone is removed by the next scan on its own, so this is
+						     for a job read from data.json while the folder cannot be
+						     scanned, where only the user can say whether it should go. -->
 						<button
 							type="button"
 							class="jobs-remove"

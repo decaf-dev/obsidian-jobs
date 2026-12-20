@@ -27,8 +27,8 @@ import {
 	removeVaultLaunchersSync,
 } from "./helper-app";
 import type { AccessState, LauncherPaths } from "./helper-app";
-import { createIgnoreRules } from "./ignore-rules";
-import type { IgnoreRules } from "./ignore-rules";
+import { createIncludeRules, followMoves, sanitizeIncludeList } from "./include-rules";
+import type { IncludeRules } from "./include-rules";
 import {
 	LABEL_PREFIX,
 	accessCheckLabel,
@@ -51,7 +51,7 @@ import {
 	removeAgentsSync,
 } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
-import { moveJob as movedJobList } from "./reorder";
+import { moveShownJob } from "./reorder";
 import {
 	PATH_PROBE_COMMAND,
 	effectivePath,
@@ -129,6 +129,7 @@ const ACCESS_CHECK_WAIT_MS = 90_000;
 
 export class JobService {
 	private paths: JobPaths | null = null;
+	/** Every script the scan found, whether or not the include list makes it a job. */
 	private scripts: ScriptInfo[] = [];
 	private statuses = new Map<string, JobStatus>();
 	private running = new Set<string>();
@@ -189,13 +190,23 @@ export class JobService {
 	constructor(private readonly plugin: JobsPlugin) {}
 
 	/**
-	 * The ignore lists as a matcher. Rebuilt per use rather than cached: the
-	 * lists are a handful of strings, and a stale copy would quietly disagree
-	 * with what the scan just did.
+	 * The include list as a matcher. Rebuilt per use rather than cached: the
+	 * list is a handful of strings, and a stale copy would quietly disagree
+	 * with the setting.
 	 */
-	private ignoreRules(): IgnoreRules {
-		const settings = this.plugin.settings;
-		return createIgnoreRules(settings.ignoredFolders, settings.ignoredFiles);
+	private includeRules(): IncludeRules {
+		return createIncludeRules(this.plugin.settings.includedFiles);
+	}
+
+	/**
+	 * The jobs the include list lets through, which are the only ones listed,
+	 * given a command or handed to launchd. The rest stay in the settings with
+	 * their names and schedules, so including one again brings it back as it
+	 * was.
+	 */
+	private includedJobs(): Job[] {
+		const rules = this.includeRules();
+		return this.plugin.settings.jobs.filter((job) => rules.includes(job.fileName));
 	}
 
 	// --- lifecycle ---------------------------------------------------------
@@ -341,11 +352,9 @@ export class JobService {
 
 	getViews(): JobView[] {
 		const byName = new Map(this.scripts.map((script) => [script.fileName, script]));
-		const rules = this.ignoreRules();
-		return this.plugin.settings.jobs.map((job) => {
+		return this.includedJobs().map((job) => {
 			const script = byName.get(job.fileName);
-			const ignored = script === undefined && rules.ignoresPath(job.fileName);
-			const diagnostics = getJobDiagnostics(job, script, ignored);
+			const diagnostics = getJobDiagnostics(job, script);
 			const agentError = this.agentErrors.get(job.id);
 			if (agentError?.kind === "load") {
 				diagnostics.push({
@@ -364,11 +373,25 @@ export class JobService {
 				job,
 				script,
 				diagnostics,
-				scheduled: isSchedulable(job, script, ignored) && agentError === undefined,
+				scheduled: isSchedulable(job, script) && agentError === undefined,
 				status: this.statuses.get(job.id) ?? null,
 				running: this.running.has(job.id),
 			};
 		});
+	}
+
+	/**
+	 * Every script in the jobs folder, for the settings tab to offer, or null
+	 * until a scan has read the folder and there is a list to speak of.
+	 */
+	getScriptNames(): string[] | null {
+		if (!this.scanSucceeded) return null;
+		return this.scripts.map((script) => script.fileName);
+	}
+
+	/** The include list as saved. A copy, so a caller holding it sees a change as a change. */
+	getIncludedFiles(): string[] {
+		return [...this.plugin.settings.includedFiles];
 	}
 
 	/** PATH a scheduled job runs with, or null until the login shell is probed. */
@@ -417,9 +440,8 @@ export class JobService {
 	async refreshFromDisk(): Promise<void> {
 		if (this.paths === null) return;
 
-		const rules = this.ignoreRules();
 		try {
-			this.scripts = await scanScripts(this.paths, rules);
+			this.scripts = await scanScripts(this.paths, this.includeRules().needsFolder);
 			this.scanError = null;
 			this.scanSucceeded = true;
 		} catch (error) {
@@ -431,33 +453,50 @@ export class JobService {
 			return;
 		}
 
+		// Every script on disk is reconciled, not only the included ones. A
+		// script the include list leaves out still has its job, which is what
+		// lets it keep a name and schedule, and what lets a move be told apart
+		// from a script that has only just turned up.
+		const settings = this.plugin.settings;
+		const before = settings.jobs;
+		const listed = this.includeRules();
 		const result = reconcileJobs(
-			this.plugin.settings.jobs,
+			before,
 			this.scripts.map((script) => script.fileName),
-			(fileName) => makeJobId(fileName, randomSuffix),
-			(fileName) => rules.ignoresPath(fileName)
+			(fileName) => makeJobId(fileName, randomSuffix)
 		);
 
 		if (result.changed) {
-			this.plugin.settings.jobs = result.jobs;
+			settings.jobs = result.jobs;
+			if (result.moved.length > 0 && settings.includedFiles.length > 0) {
+				const from = new Map(before.map((job) => [job.id, job.fileName]));
+				settings.includedFiles = followMoves(
+					settings.includedFiles,
+					new Map(result.moved.map((job) => [from.get(job.id) ?? job.fileName, job.fileName]))
+				);
+			}
 			await this.persistSettings();
 		}
 
 		// This path is otherwise silent, because the watch and the poll both
 		// come through it. Moves and deletions are the exceptions: both change
 		// what is scheduled, and nothing else on screen would say so — a deleted
-		// job's row simply stops being there.
-		if (result.moved.length === 1) {
-			const [job] = result.moved;
+		// job's row simply stops being there. A job the include list leaves out
+		// was never on screen or on a schedule, so it comes and goes quietly.
+		const relisted = this.includeRules();
+		const moved = result.moved.filter((job) => relisted.includes(job.fileName));
+		const removed = result.removed.filter((job) => listed.includes(job.fileName));
+		if (moved.length === 1) {
+			const [job] = moved;
 			new Notice(`${job.name} now runs ${job.fileName}.`);
-		} else if (result.moved.length > 1) {
-			new Notice(`${result.moved.length} jobs followed their scripts to a new folder.`);
+		} else if (moved.length > 1) {
+			new Notice(`${moved.length} jobs followed their scripts to a new folder.`);
 		}
-		if (result.removed.length === 1) {
-			const [job] = result.removed;
+		if (removed.length === 1) {
+			const [job] = removed;
 			new Notice(`${job.name} was removed: ${job.fileName} is no longer in the jobs folder.`);
-		} else if (result.removed.length > 1) {
-			new Notice(`${result.removed.length} jobs were removed: their scripts are gone.`);
+		} else if (removed.length > 1) {
+			new Notice(`${removed.length} jobs were removed: their scripts are gone.`);
 		}
 
 		this.syncCommands();
@@ -496,7 +535,14 @@ export class JobService {
 		await this.syncAgents({ force: true });
 
 		const count = this.scripts.length;
-		new Notice(count === 1 ? "Rescanned: 1 script found." : `Rescanned: ${count} scripts found.`);
+		const found = count === 1 ? "1 script found" : `${count} scripts found`;
+		const rules = this.includeRules();
+		if (!rules.restricted) {
+			new Notice(`Rescanned: ${found}.`);
+			return;
+		}
+		const included = this.scripts.filter((script) => rules.includes(script.fileName)).length;
+		new Notice(`Rescanned: ${found}, ${included} of them in Include files.`);
 	}
 
 	startPolling(register: (id: number) => void): void {
@@ -622,9 +668,18 @@ export class JobService {
 	 *
 	 * The commands are resequenced rather than diffed, since a reorder changes
 	 * no name and the diff would therefore register nothing.
+	 *
+	 * `toIndex` is a position in the list on screen, which leaves out the jobs
+	 * the include list does.
 	 */
 	async moveJob(id: string, toIndex: number): Promise<void> {
-		const jobs = movedJobList(this.plugin.settings.jobs, id, toIndex);
+		const rules = this.includeRules();
+		const jobs = moveShownJob(
+			this.plugin.settings.jobs,
+			(job) => rules.includes(job.fileName),
+			id,
+			toIndex
+		);
 		if (jobs === null) return;
 
 		this.plugin.settings.jobs = jobs;
@@ -637,8 +692,8 @@ export class JobService {
 	 * Only meaningful for a job the scan cannot see: while the file is still
 	 * visible to the scan, the next one re-adds the job with a new id and the
 	 * default name and schedule. A script that is gone is removed by
-	 * reconciliation without asking, so in practice this is the ignored case —
-	 * a job the user wants gone for good rather than parked.
+	 * reconciliation without asking, so in practice this is a job read from
+	 * `data.json` while the jobs folder cannot be scanned to settle it.
 	 */
 	async removeJob(id: string): Promise<void> {
 		this.plugin.settings.jobs = this.plugin.settings.jobs.filter((job) => job.id !== id);
@@ -684,15 +739,64 @@ export class JobService {
 		if ("extraPath" in patch || "logMaxBytes" in patch) {
 			await this.writeRunner();
 		}
-		if ("ignoredFolders" in patch || "ignoredFiles" in patch) {
-			// The lists decide what the scan finds, so the job list is stale the
-			// moment either changes. refreshFromDisk notifies and requests the
-			// agent sync itself; the pair below is debounced and
+		if ("includedFiles" in patch) {
+			// The list decides which scripts are jobs, so the job list and its
+			// commands are stale the moment it changes. refreshFromDisk notifies
+			// and requests the agent sync itself; the pair below is debounced and
 			// signature-guarded, so repeating them costs nothing.
 			await this.refreshFromDisk();
 		}
 		this.notify();
 		this.requestAgentSync();
+	}
+
+	/** Adds a script to the include list. The first one added leaves every other script out. */
+	async includeFile(fileName: string): Promise<void> {
+		await this.setIncludedFiles([...this.plugin.settings.includedFiles, fileName]);
+	}
+
+	/** Takes a script off the include list. Taking the last one off includes every script again. */
+	async excludeFile(fileName: string): Promise<void> {
+		await this.setIncludedFiles(
+			this.plugin.settings.includedFiles.filter((entry) => entry !== fileName)
+		);
+	}
+
+	/**
+	 * Changes the include list, and says which enabled jobs that took off their
+	 * schedule or put back on it. The list is a setting about what is shown,
+	 * and without this nothing would say that it had also changed what runs.
+	 */
+	private async setIncludedFiles(files: string[]): Promise<void> {
+		const enabledBefore = new Set(
+			this.includedJobs()
+				.filter((job) => job.enabled)
+				.map((job) => job.id)
+		);
+		await this.updateSettings({ includedFiles: sanitizeIncludeList(files) });
+
+		const rules = this.includeRules();
+		const stopped: Job[] = [];
+		const resumed: Job[] = [];
+		for (const job of this.plugin.settings.jobs) {
+			if (!job.enabled) continue;
+			const included = rules.includes(job.fileName);
+			if (enabledBefore.has(job.id) && !included) stopped.push(job);
+			if (!enabledBefore.has(job.id) && included) resumed.push(job);
+		}
+
+		if (stopped.length === 1) {
+			new Notice(`${stopped[0].name} is off its schedule: its script is not in Include files.`);
+		} else if (stopped.length > 1) {
+			new Notice(
+				`${stopped.length} enabled jobs are off their schedules: their scripts are not in Include files.`
+			);
+		}
+		if (resumed.length === 1) {
+			new Notice(`${resumed[0].name} is enabled, so it is back on its schedule.`);
+		} else if (resumed.length > 1) {
+			new Notice(`${resumed.length} jobs are enabled, so they are back on their schedules.`);
+		}
 	}
 
 	// --- running -----------------------------------------------------------
@@ -796,12 +900,10 @@ export class JobService {
 		if (this.paths === null) return { agents, errors };
 		const paths = this.paths;
 		const byName = new Map(this.scripts.map((script) => [script.fileName, script]));
-		const rules = this.ignoreRules();
 
-		for (const job of this.plugin.settings.jobs) {
+		for (const job of this.includedJobs()) {
 			const script = byName.get(job.fileName);
-			const ignored = script === undefined && rules.ignoresPath(job.fileName);
-			if (!isSchedulable(job, script, ignored)) continue;
+			if (!isSchedulable(job, script)) continue;
 
 			const label = agentLabel(this.key, job.id);
 			// Reached through a program named after the job, so that is the name
@@ -1180,7 +1282,7 @@ export class JobService {
 	private syncCommands(options: { resequence?: boolean } = {}): void {
 		this.commands = syncJobCommands(
 			this.plugin,
-			this.plugin.settings.jobs,
+			this.includedJobs(),
 			this.commands,
 			(jobId) => void this.runNow(jobId),
 			options

@@ -30,3 +30,24 @@ export function moveJob(
 	next.splice(to, 0, job);
 	return next;
 }
+
+/**
+ * The same move, for a list shown with some of its jobs left out.
+ *
+ * `toIndex` is a position among the jobs `isShown` accepts, which is the only
+ * numbering the screen has. It is turned into the place of the job shown
+ * there, so the job lands where it was dropped and the ones not shown keep
+ * their places around it.
+ */
+export function moveShownJob(
+	jobs: readonly Job[],
+	isShown: (job: Job) => boolean,
+	id: string,
+	toIndex: number
+): Job[] | null {
+	if (!Number.isFinite(toIndex)) return null;
+	const shown = jobs.filter(isShown);
+	if (shown.length === 0) return null;
+	const target = shown[Math.min(Math.max(Math.trunc(toIndex), 0), shown.length - 1)];
+	return moveJob(jobs, id, jobs.indexOf(target));
+}

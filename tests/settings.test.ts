@@ -27,8 +27,7 @@ describe("sanitizeSettings", () => {
 			extraPath: ["/opt/homebrew/bin"],
 			logMaxBytes: 2048,
 			backgroundPriority: false,
-			ignoredFolders: ["lib"],
-			ignoredFiles: ["_shared.sh"],
+			includedFiles: ["backup.sh", "tools/sync.sh"],
 		};
 		expect(sanitizeSettings(stored)).toEqual(stored);
 	});
@@ -65,9 +64,50 @@ describe("sanitizeSettings", () => {
 			extraPath: ["/ok", 3, null],
 			logMaxBytes: -5,
 			backgroundPriority: "yes",
-			ignoredFolders: "lib",
+			includedFiles: "backup.sh",
 		});
 		expect(settings).toEqual({ ...DEFAULT_SETTINGS, extraPath: ["/ok"] });
+	});
+
+	it("normalises the include list, and drops what could not name a script in the jobs folder", () => {
+		const settings = sanitizeSettings({
+			includedFiles: ["./backup.sh", "tools//sync.sh", "backup.sh", "../outside.sh", "", 7],
+		});
+		expect(settings.includedFiles).toEqual(["backup.sh", "tools/sync.sh"]);
+	});
+
+	it("turns the ignore lists of an earlier version into the scripts that were jobs", () => {
+		const settings = sanitizeSettings({
+			jobs: [
+				job,
+				{ ...job, id: "sync-sh-a1b2c3", fileName: "tools/sync.sh", enabled: false },
+				// Kept out by the ignore lists, and enabled before that.
+				{ ...job, id: "shared-sh-d4e5f6", fileName: "lib/_shared.sh", missing: true },
+			],
+			ignoredFolders: ["lib"],
+			ignoredFiles: [],
+		});
+		expect(settings.includedFiles).toEqual(["backup.sh", "tools/sync.sh"]);
+		expect(settings.jobs.map((entry) => entry.enabled)).toEqual([true, false, false]);
+		expect(settings).not.toHaveProperty("ignoredFolders");
+		expect(settings).not.toHaveProperty("ignoredFiles");
+	});
+
+	it("includes every script when the earlier version ignored nothing", () => {
+		const settings = sanitizeSettings({ jobs: [job], ignoredFolders: [], ignoredFiles: [] });
+		expect(settings.includedFiles).toEqual([]);
+		expect(settings.jobs[0].enabled).toBe(true);
+	});
+
+	it("leaves an include list alone once there is one", () => {
+		const settings = sanitizeSettings({
+			jobs: [job, { ...job, id: "sync-sh-a1b2c3", fileName: "tools/sync.sh" }],
+			includedFiles: ["tools/sync.sh"],
+			// Left behind by a hand edit or a sync from an older copy.
+			ignoredFiles: ["tools/sync.sh"],
+		});
+		expect(settings.includedFiles).toEqual(["tools/sync.sh"]);
+		expect(settings.jobs.every((entry) => entry.enabled)).toBe(true);
 	});
 
 	it("runs jobs at background priority unless that was switched off", () => {

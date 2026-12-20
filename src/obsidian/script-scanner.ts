@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import nodeFs from "node:fs";
 import path from "node:path";
-import type { IgnoreRules } from "./ignore-rules";
 import { LOCKS_DIR_NAME, LOGS_DIR_NAME, RUNNER_FILE_NAME } from "./settings";
 import type { JobPaths } from "./vault-paths";
 
@@ -39,24 +38,37 @@ function isScriptName(fileName: string): boolean {
 	return fileName.toLowerCase().endsWith(".sh");
 }
 
+/**
+ * Whether the scan has to be able to read a folder, given as its path relative
+ * to the jobs folder. See `IncludeRules.needsFolder`.
+ */
+export type NeedsFolder = (relativeDir: string) => boolean;
+
 /** The plugin's own files, which only ever sit at the top level. */
 function isReserved(name: string): boolean {
 	return name === LOGS_DIR_NAME || name === LOCKS_DIR_NAME || name === RUNNER_FILE_NAME;
 }
 
 /**
- * Lists the user's scripts, including the ones in subfolders.
+ * Lists every script in the jobs folder, including the ones in subfolders and
+ * the ones the include list leaves out: the settings tab offers those to pick
+ * from, and the caller decides which of them are jobs.
  *
  * Node `fs` rather than the vault adapter, because the adapter's `stat` has no
- * mode bits and it cannot chmod â both of which this plugin needs. And a
- * hand-written walk rather than a recursive `readdir`, because an ignored
- * folder has to prune the subtree rather than be filtered out afterwards.
+ * mode bits and it cannot chmod — both of which this plugin needs. And a
+ * hand-written walk rather than a recursive `readdir`, because a symlink back
+ * to a folder above it has to be recognised rather than followed.
  *
  * Throws when a folder cannot be read. Returning a short list would be
  * indistinguishable from scripts having been deleted, and callers act on that
- * by unloading jobs from launchd.
+ * by unloading jobs from launchd. The exception is a folder `needsFolder`
+ * rules out: no included script sits in it, so nothing is scheduled from it
+ * and there is nothing to get wrong by stepping past it.
  */
-export async function scanScripts(paths: JobPaths, rules: IgnoreRules): Promise<ScriptInfo[]> {
+export async function scanScripts(
+	paths: JobPaths,
+	needsFolder: NeedsFolder = () => true
+): Promise<ScriptInfo[]> {
 	const scripts: ScriptInfo[] = [];
 	// The chain starts at the root's real path so a symlink pointing back at
 	// the jobs folder is recognised as the cycle it is.
@@ -66,7 +78,7 @@ export async function scanScripts(paths: JobPaths, rules: IgnoreRules): Promise<
 	} catch {
 		root = paths.folder;
 	}
-	await walk(paths.folder, "", 0, rules, scripts, [root]);
+	await walk(paths.folder, "", 0, needsFolder, scripts, [root]);
 	scripts.sort(byFolderThenName);
 	return scripts;
 }
@@ -75,7 +87,7 @@ async function walk(
 	root: string,
 	relativeDir: string,
 	depth: number,
-	rules: IgnoreRules,
+	needsFolder: NeedsFolder,
 	out: ScriptInfo[],
 	ancestors: readonly string[]
 ): Promise<void> {
@@ -88,6 +100,7 @@ async function walk(
 		// A folder deleted while the scan was walking it is not a failure; the
 		// next scan sees whatever is actually there.
 		if (isNotFound(error)) return;
+		if (relativeDir !== "" && !needsFolder(relativeDir)) return;
 		throw new Error(readFailure(relativeDir, error));
 	}
 
@@ -101,7 +114,7 @@ async function walk(
 		if (entry.isDirectory()) {
 			// A real directory inside a real directory: its real path follows
 			// from its parent's, with no syscall needed to ask.
-			await descend(root, relative, depth, rules, out, ancestors, {
+			await descend(root, relative, depth, needsFolder, out, ancestors, {
 				real: `${ancestors[ancestors.length - 1]}/${entry.name}`,
 			});
 			continue;
@@ -120,24 +133,21 @@ async function walk(
 				// missing; see `record`.
 				if (isNotFound(error)) continue;
 				if (!isScriptName(entry.name)) continue;
-				if (rules.ignoresFile(relative)) continue;
 				out.push(unreadable(relative, error, false));
 				continue;
 			}
 			if (target.isDirectory()) {
-				await descend(root, relative, depth, rules, out, ancestors, { link: absolute });
+				await descend(root, relative, depth, needsFolder, out, ancestors, { link: absolute });
 				continue;
 			}
 			if (!target.isFile()) continue;
 			if (!isScriptName(entry.name)) continue;
-			if (rules.ignoresFile(relative)) continue;
 			await record(absolute, relative, target, out);
 			continue;
 		}
 
 		if (!entry.isFile()) continue;
 		if (!isScriptName(entry.name)) continue;
-		if (rules.ignoresFile(relative)) continue;
 
 		let stat: nodeFs.Stats;
 		try {
@@ -157,8 +167,8 @@ async function walk(
 }
 
 /**
- * Walks one subfolder, unless it is ignored, too deep, or a way back to a
- * folder already on the path to it.
+ * Walks one subfolder, unless it is too deep or a way back to a folder already
+ * on the path to it.
  *
  * `ancestors` holds the real path of every folder from the jobs folder down to
  * this one. Comparing against that, rather than against every folder the scan
@@ -171,12 +181,11 @@ async function descend(
 	root: string,
 	relative: string,
 	depth: number,
-	rules: IgnoreRules,
+	needsFolder: NeedsFolder,
 	out: ScriptInfo[],
 	ancestors: readonly string[],
 	target: { real: string } | { link: string }
 ): Promise<void> {
-	if (rules.ignoresFolder(relative)) return;
 	if (depth + 1 > MAX_DEPTH) return;
 
 	let real: string;
@@ -191,7 +200,7 @@ async function descend(
 	}
 	if (ancestors.includes(real)) return;
 
-	await walk(root, relative, depth + 1, rules, out, [...ancestors, real]);
+	await walk(root, relative, depth + 1, needsFolder, out, [...ancestors, real]);
 }
 
 async function record(
@@ -256,7 +265,7 @@ function isNotFound(error: unknown): boolean {
 function readFailure(relativeDir: string, error: unknown): string {
 	const reason = error instanceof Error ? error.message : String(error);
 	if (relativeDir === "") return reason;
-	return `${relativeDir}: ${reason}. Add it to the ignored folders setting to skip it.`;
+	return `${relativeDir}: ${reason}. A folder is skipped once Include files lists scripts and none of them are in it.`;
 }
 
 async function startsWithShebang(fullPath: string): Promise<boolean> {
@@ -280,9 +289,9 @@ export type StopWatching = () => void;
  * Whether a watch event is worth a rescan.
  *
  * The runner writes a log and a status file on every run, so without this the
- * folder would rescan itself every time a job fired. Ignored paths are
- * deliberately *not* filtered here: a rescan that finds nothing new is cheap,
- * and a second copy of the ignore rules is a second place to get them wrong.
+ * folder would rescan itself every time a job fired. Scripts the include list
+ * leaves out are deliberately *not* filtered here: the settings tab lists them
+ * to pick from, so one appearing or disappearing is news as well.
  */
 function isWatchEvent(relative: string): boolean {
 	const segments = relative.split("/");

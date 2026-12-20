@@ -1,3 +1,4 @@
+import { sanitizeIncludeList } from "./include-rules";
 import { DEFAULT_SCHEDULE, validateSchedule } from "./schedule";
 import type { Schedule } from "./schedule";
 
@@ -28,9 +29,8 @@ export interface Job {
 	enabled: boolean;
 	/**
 	 * The script is not in the scan's results. Reconciliation deletes a job
-	 * whose script is genuinely gone, so after a scan this means the ignore
-	 * settings are excluding a file that is still on disk. It can also be true
-	 * for a job read from `data.json` before the first scan has run.
+	 * whose script is gone, so no job comes out of a scan like this: it is true
+	 * only for one read from `data.json` that no scan has looked at yet.
 	 */
 	missing: boolean;
 }
@@ -43,10 +43,13 @@ export interface JobsSettings {
 	logMaxBytes: number;
 	/** Asks launchd to treat scheduled runs as background work. */
 	backgroundPriority: boolean;
-	/** Folders inside the jobs folder that the scan does not descend into. */
-	ignoredFolders: string[];
-	/** Scripts the scan does not turn into jobs. */
-	ignoredFiles: string[];
+	/**
+	 * The scripts that are jobs, as paths relative to the jobs folder. Empty
+	 * means every script. A job whose script is left out keeps its entry in
+	 * `jobs`, so its name and schedule survive, but it is not listed and not
+	 * scheduled. See `include-rules.ts`.
+	 */
+	includedFiles: string[];
 }
 
 export const DEFAULT_SETTINGS: JobsSettings = {
@@ -55,8 +58,7 @@ export const DEFAULT_SETTINGS: JobsSettings = {
 	extraPath: [],
 	logMaxBytes: 1024 * 1024,
 	backgroundPriority: true,
-	ignoredFolders: [],
-	ignoredFiles: [],
+	includedFiles: [],
 };
 
 export const JOBS_FOLDER_NAME = "jobs";
@@ -118,6 +120,32 @@ function sanitizeJob(input: unknown): Job | null {
 }
 
 /**
+ * Carries the two ignore lists of an earlier version over to `includedFiles`.
+ *
+ * Those lists are gone, and a script they kept out would otherwise come back
+ * the moment they stopped being read, on its old schedule if it had been
+ * enabled before it was ignored. So the scripts that were jobs at the time
+ * become the include list, which leaves the job list as it was, and a job that
+ * was being kept out is turned off as well, so including it later is a
+ * decision rather than a surprise.
+ *
+ * `missing` is how the earlier version marked a job its ignore lists excluded.
+ */
+function migrateIgnoreLists(value: Record<string, unknown>, jobs: Job[]): string[] | null {
+	if ("includedFiles" in value) return null;
+	if (stringList(value.ignoredFolders).length === 0 && stringList(value.ignoredFiles).length === 0) {
+		return null;
+	}
+
+	const included: string[] = [];
+	for (const job of jobs) {
+		if (job.missing) job.enabled = false;
+		else included.push(job.fileName);
+	}
+	return sanitizeIncludeList(included);
+}
+
+/**
  * Turns whatever `data.json` holds into settings the rest of the plugin can
  * rely on. Anything unreadable falls back to its default, field by field, so
  * one bad value does not discard the rest.
@@ -149,7 +177,6 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		// On unless it was switched off: anything that is not a plain false,
 		// a missing value included, takes the default.
 		backgroundPriority: value.backgroundPriority !== false,
-		ignoredFolders: stringList(value.ignoredFolders),
-		ignoredFiles: stringList(value.ignoredFiles),
+		includedFiles: migrateIgnoreLists(value, jobs) ?? sanitizeIncludeList(value.includedFiles),
 	};
 }

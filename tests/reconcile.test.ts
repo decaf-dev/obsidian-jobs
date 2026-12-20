@@ -50,22 +50,7 @@ describe("reconcileJobs", () => {
 		expect(result.changed).toBe(true);
 	});
 
-	it("keeps a job whose script is only excluded by the ignore settings", () => {
-		const result = reconcileJobs(
-			[job({ fileName: "lib/backup.sh", enabled: true, schedule: { kind: "minutes", every: 5 } })],
-			[],
-			ids,
-			(fileName) => fileName === "lib/backup.sh"
-		);
-		expect(result.removed).toHaveLength(0);
-		expect(result.jobs[0]).toMatchObject({
-			missing: true,
-			enabled: true,
-			schedule: { kind: "minutes", every: 5 },
-		});
-	});
-
-	it("restores an un-ignored job with its name and schedule intact", () => {
+	it("restores a job marked missing with its name and schedule intact", () => {
 		const result = reconcileJobs(
 			[job({ fileName: "lib/backup.sh", name: "Nightly", missing: true, enabled: true })],
 			["lib/backup.sh"],

@@ -141,6 +141,7 @@ type Service = InstanceType<typeof JobService>;
 // --- a vault ----------------------------------------------------------------
 
 const JOB_ID = "hello-sh-abc123";
+const OTHER_ID = "other-sh-abc123";
 let vault: string;
 let agentsDir: string;
 let key: string;
@@ -159,14 +160,22 @@ function job(overrides: Partial<Job> = {}): Job {
 	};
 }
 
-function makeService(jobs: Job[]): Service {
-	const plugin = {
-		settings: { ...sanitizeSettings({}), jobs },
+function makePlugin(jobs: Job[], includedFiles: string[] = []) {
+	return {
+		settings: { ...sanitizeSettings({}), jobs, includedFiles },
 		saveSettings: async () => undefined,
 		manifest: { version: "0.0.0-test" },
 		app: { vault: { adapter: new StandInAdapter(vault), configDir: ".obsidian" } },
 	};
-	return new JobService(plugin as never);
+}
+
+function makeService(jobs: Job[], includedFiles: string[] = []): Service {
+	return new JobService(makePlugin(jobs, includedFiles) as never);
+}
+
+async function writeScript(fileName: string): Promise<void> {
+	const full = path.join(vault, ".obsidian", "jobs", fileName);
+	await fs.writeFile(full, "#!/bin/sh\necho hello\n", { mode: 0o755 });
 }
 
 /** Waits for everything queued against this vault's agents. */
@@ -358,6 +367,110 @@ describe("JobService against launchd", () => {
 		}
 		expect(launchd.has(other)).toBe(false);
 		expect(notices.at(-1)).toContain("did not unload one of them");
+	});
+
+	it("lists and schedules only the scripts on the include list", async () => {
+		await writeScript("other.sh");
+		service = makeService([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })], ["other.sh"]);
+		await service.initialize();
+		await settle();
+
+		expect(service.getViews().map((view) => view.job.fileName)).toEqual(["other.sh"]);
+		expect(await agentFiles()).toEqual([`${agentLabel(key, OTHER_ID)}.plist`]);
+		// The script left out is still offered, and its job is still kept.
+		expect(service.getScriptNames()).toEqual(["hello.sh", "other.sh"]);
+	});
+
+	it("takes every other job off launchd when a first script is included, and keeps what they were", async () => {
+		await writeScript("other.sh");
+		service = makeService([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })]);
+		await service.initialize();
+		await settle();
+		expect(await agentFiles()).toHaveLength(2);
+
+		await service.includeFile("other.sh");
+		await settle();
+
+		expect(service.getViews().map((view) => view.job.name)).toEqual(["Other"]);
+		expect([...launchd.keys()]).toEqual([agentLabel(key, OTHER_ID)]);
+		expect(notices).toContain("Hello is off its schedule: its script is not in Include files.");
+
+		// Off the list again, so every script is a job, as it was before.
+		await service.excludeFile("other.sh");
+		await settle();
+
+		expect(service.getViews().map((view) => view.job)).toEqual([
+			job(),
+			job({ id: OTHER_ID, fileName: "other.sh", name: "Other" }),
+		]);
+		expect(await agentFiles()).toHaveLength(2);
+		expect(notices).toContain("Hello is enabled, so it is back on its schedule.");
+	});
+
+	it("does not give a script a row when it turns up while others are included", async () => {
+		service = makeService([job()], ["hello.sh"]);
+		await service.initialize();
+		await writeScript("new.sh");
+		await service.refreshFromDisk();
+		await settle();
+
+		expect(service.getViews().map((view) => view.job.fileName)).toEqual(["hello.sh"]);
+		expect(service.getScriptNames()).toEqual(["hello.sh", "new.sh"]);
+	});
+
+	it("keeps an included job on its schedule when its script moves to another folder", async () => {
+		await writeScript("other.sh");
+		const plugin = makePlugin([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })], ["hello.sh"]);
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.mkdir(path.join(folder, "tools"));
+		await fs.rename(path.join(folder, "hello.sh"), path.join(folder, "tools", "hello.sh"));
+		await service.refreshFromDisk();
+		await settle();
+
+		expect(plugin.settings.includedFiles).toEqual(["tools/hello.sh"]);
+		expect(service.getViews().map((view) => view.job)).toEqual([job({ fileName: "tools/hello.sh" })]);
+		expect([...launchd.keys()]).toEqual([agentLabel(key, JOB_ID)]);
+	});
+
+	it("says nothing when a script that was left out is deleted", async () => {
+		await writeScript("other.sh");
+		service = makeService([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })], ["hello.sh"]);
+		await service.initialize();
+		await settle();
+		notices.length = 0;
+
+		await fs.rm(path.join(vault, ".obsidian", "jobs", "other.sh"));
+		await service.refreshFromDisk();
+		await settle();
+
+		expect(notices).toEqual([]);
+		expect(service.getViews().map((view) => view.job.fileName)).toEqual(["hello.sh"]);
+	});
+
+	it("reorders by the positions on screen when some jobs are left out", async () => {
+		await writeScript("b.sh");
+		await writeScript("c.sh");
+		const plugin = makePlugin(
+			[
+				job({ enabled: false }),
+				job({ id: "b-sh-abc123", fileName: "b.sh", name: "B", enabled: false }),
+				job({ id: "c-sh-abc123", fileName: "c.sh", name: "C", enabled: false }),
+			],
+			["hello.sh", "c.sh"]
+		);
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+
+		// Dropped on the second of the two rows shown.
+		await service.moveJob(JOB_ID, 1);
+
+		expect(service.getViews().map((view) => view.job.fileName)).toEqual(["c.sh", "hello.sh"]);
+		expect(plugin.settings.jobs).toHaveLength(3);
 	});
 
 	it("says so when an access check cannot start, rather than that it is waiting", async () => {
