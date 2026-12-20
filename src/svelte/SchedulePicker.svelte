@@ -93,8 +93,8 @@
 	function onTime(event: Event) {
 		if (value.kind !== "daily" && value.kind !== "weekly" && value.kind !== "monthly") return;
 		// An emptied field is not a time. The saved one stays, and is put back
-		// in the field: left blank, it would disagree with the line below and
-		// with what launchd runs.
+		// in the field: left blank, the field would show no time while the
+		// saved schedule, and so launchd, still runs at the old one.
 		const input = event.currentTarget as HTMLInputElement;
 		const time = parseTime(input.value);
 		if (time === null) input.value = formatTime(value.hour, value.minute);
