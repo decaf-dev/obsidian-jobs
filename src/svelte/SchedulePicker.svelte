@@ -74,11 +74,14 @@
 
 	// Every control commits a whole, valid schedule the moment it changes, so
 	// there is no draft to keep and nothing half-finished can reach launchd.
-	const note = $derived(
-		value.kind === "monthly" && value.day > 28
-			? `${describeSchedule(value)}. Months that are too short are skipped.`
-			: describeSchedule(value)
-	);
+	// The last line under the controls: everything chosen above, in words.
+	const note = $derived.by(() => {
+		const login = runAtLogin && value.kind !== "login" ? ", and each time you log in" : "";
+		const when = `${describeSchedule(value)}${login}`;
+		return value.kind === "monthly" && value.day > 28
+			? `${when}. Months that are too short are skipped.`
+			: when;
+	});
 
 	function selected(event: Event): string {
 		return (event.currentTarget as HTMLSelectElement).value;
@@ -186,8 +189,8 @@
 		</div>
 	{/if}
 
-	<div class="jobs-schedule-note">{note}</div>
-
+	<!-- With the other controls, above the line that sums them up. Below it,
+	     the checkbox read as an afterthought to the description. -->
 	{#if value.kind !== "login"}
 		<label class="jobs-schedule-login">
 			<input
@@ -199,6 +202,8 @@
 			Also run at login
 		</label>
 	{/if}
+
+	<div class="jobs-schedule-note">{note}</div>
 </div>
 
 <style>
@@ -296,12 +301,14 @@
 		color: var(--text-muted);
 	}
 
+	/* A control, so it is set in the same size and colour as the ones above
+	   it rather than as small print. */
 	.jobs-schedule-login {
 		display: flex;
 		align-items: center;
 		gap: 6px;
 		width: fit-content;
-		font-size: var(--font-ui-smaller);
-		color: var(--text-muted);
+		font-size: var(--font-ui-small);
+		color: var(--text-normal);
 	}
 </style>
