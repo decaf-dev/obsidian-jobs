@@ -69,7 +69,7 @@ import {
 	scanScripts,
 	watchJobsFolder,
 } from "./script-scanner";
-import type { ScriptInfo, StopWatching } from "./script-scanner";
+import type { ScanResult, ScriptInfo, StopWatching } from "./script-scanner";
 import { isSafeScriptPath } from "./settings";
 import type { Job, JobsSettings } from "./settings";
 import type JobsPlugin from "../main";
@@ -172,6 +172,13 @@ export class JobService {
 	 * them all.
 	 */
 	private scanSucceeded = false;
+	/**
+	 * The scripts the settings tab offers to pick from, or null before any
+	 * scan. After a scan that could not read every folder, this is what it
+	 * could read, while `scripts` keeps the last complete list: picking scripts
+	 * outside an unreadable folder is how the scan gets past it.
+	 */
+	private pickable: string[] | null = null;
 	private readonly domain = guiDomain();
 	private readonly agentsDir = launchAgentsDir();
 	/** Set with `paths`: which of the agents in the shared folder are this vault's. */
@@ -227,6 +234,8 @@ export class JobService {
 			this.notify();
 			return;
 		}
+
+		await this.unloadAfterUpgrade();
 
 		try {
 			this.loginShell = detectLoginShell();
@@ -389,6 +398,15 @@ export class JobService {
 		return this.scripts.map((script) => script.fileName);
 	}
 
+	/**
+	 * The scripts to offer under Include files, or null before any scan. Unlike
+	 * `getScriptNames`, this includes what a scan that failed part of the way
+	 * still found.
+	 */
+	getPickableScripts(): string[] | null {
+		return this.pickable === null ? null : [...this.pickable];
+	}
+
 	/** The include list as saved. A copy, so a caller holding it sees a change as a change. */
 	getIncludedFiles(): string[] {
 		return [...this.plugin.settings.includedFiles];
@@ -440,18 +458,35 @@ export class JobService {
 	async refreshFromDisk(): Promise<void> {
 		if (this.paths === null) return;
 
+		let scan: ScanResult;
 		try {
-			this.scripts = await scanScripts(this.paths, this.includeRules().needsFolder);
-			this.scanError = null;
-			this.scanSucceeded = true;
+			scan = await scanScripts(this.paths, this.includeRules().needsFolder);
 		} catch (error) {
-			// An unreadable folder is not an empty one. Reconciling against an
-			// empty list would delete every job and unload every agent, so a
-			// synced volume going quiet for a moment must not.
-			this.scanError = message(error);
+			scan = { scripts: [], skippedFolders: [], errors: [message(error)] };
+		}
+		const found = scan.scripts.map((script) => script.fileName);
+
+		if (scan.errors.length > 0) {
+			// An unreadable folder is not an empty one. Reconciling against a
+			// short list would delete jobs and unload their agents, so a synced
+			// volume going quiet for a moment must not. What could be read is
+			// still offered to pick from, unless nothing could.
+			this.scanError = scan.errors.join(" ");
+			if (found.length > 0 || this.pickable === null) this.pickable = found;
+			// The include list may just have changed, and the commands follow
+			// it even when the job list cannot be brought up to date.
+			this.syncCommands();
 			this.notify();
 			return;
 		}
+
+		this.scripts = scan.scripts;
+		this.pickable = found;
+		this.scanError = null;
+		this.scanSucceeded = true;
+		// A job under a folder the scan stepped past is out of sight, not gone.
+		const skipped = scan.skippedFolders;
+		const unobserved = (fileName: string) => skipped.some((dir) => fileName.startsWith(`${dir}/`));
 
 		// Every script on disk is reconciled, not only the included ones. A
 		// script the include list leaves out still has its job, which is what
@@ -462,8 +497,9 @@ export class JobService {
 		const listed = this.includeRules();
 		const result = reconcileJobs(
 			before,
-			this.scripts.map((script) => script.fileName),
-			(fileName) => makeJobId(fileName, randomSuffix)
+			found,
+			(fileName) => makeJobId(fileName, randomSuffix),
+			unobserved
 		);
 
 		if (result.changed) {
@@ -613,8 +649,10 @@ export class JobService {
 	private async readStatuses(): Promise<void> {
 		if (this.paths === null) return;
 		const paths = this.paths;
+		// Only the jobs on screen show a status. A job left out is read again
+		// when it is included, since including one refreshes from disk.
 		await Promise.all(
-			this.plugin.settings.jobs.map(async (job) => {
+			this.includedJobs().map(async (job) => {
 				try {
 					const raw = await fs.readFile(getStatusPath(paths, job.id), "utf8");
 					const [ranAt, exitCode] = raw.trim().split(/\s+/);
@@ -763,40 +801,45 @@ export class JobService {
 	}
 
 	/**
-	 * Changes the include list, and says which enabled jobs that took off their
-	 * schedule or put back on it. The list is a setting about what is shown,
+	 * Changes the include list, and says which jobs that takes off their
+	 * schedule or puts back on it. The list is a setting about what is shown,
 	 * and without this nothing would say that it had also changed what runs.
+	 *
+	 * Only a job that can be scheduled counts, one that is enabled and has a
+	 * runnable script, so a job that would not run either way is not
+	 * mentioned. The notices say what the list change means, not what launchd
+	 * did: the sync that follows is queued, and a job launchd refuses shows its
+	 * own error on its row.
 	 */
 	private async setIncludedFiles(files: string[]): Promise<void> {
-		const enabledBefore = new Set(
-			this.includedJobs()
-				.filter((job) => job.enabled)
-				.map((job) => job.id)
-		);
+		const before = new Set(this.schedulableJobs().map((job) => job.id));
 		await this.updateSettings({ includedFiles: sanitizeIncludeList(files) });
+		const after = new Set(this.schedulableJobs().map((job) => job.id));
 
-		const rules = this.includeRules();
-		const stopped: Job[] = [];
-		const resumed: Job[] = [];
-		for (const job of this.plugin.settings.jobs) {
-			if (!job.enabled) continue;
-			const included = rules.includes(job.fileName);
-			if (enabledBefore.has(job.id) && !included) stopped.push(job);
-			if (!enabledBefore.has(job.id) && included) resumed.push(job);
-		}
+		const jobs = this.plugin.settings.jobs;
+		const stopped = jobs.filter((job) => before.has(job.id) && !after.has(job.id));
+		const resumed = jobs.filter((job) => !before.has(job.id) && after.has(job.id));
 
 		if (stopped.length === 1) {
-			new Notice(`${stopped[0].name} is off its schedule: its script is not in Include files.`);
+			new Notice(`${stopped[0].name} is no longer in Include files, so it is coming off its schedule.`);
 		} else if (stopped.length > 1) {
 			new Notice(
-				`${stopped.length} enabled jobs are off their schedules: their scripts are not in Include files.`
+				`${stopped.length} enabled jobs are no longer in Include files, so they are coming off their schedules.`
 			);
 		}
 		if (resumed.length === 1) {
-			new Notice(`${resumed[0].name} is enabled, so it is back on its schedule.`);
+			new Notice(`${resumed[0].name} is in Include files again, so it is going back on its schedule.`);
 		} else if (resumed.length > 1) {
-			new Notice(`${resumed.length} jobs are enabled, so they are back on their schedules.`);
+			new Notice(
+				`${resumed.length} enabled jobs are in Include files again, so they are going back on their schedules.`
+			);
 		}
+	}
+
+	/** The included jobs that are enabled and whose script can run, as of the last scan. */
+	private schedulableJobs(): Job[] {
+		const byName = new Map(this.scripts.map((script) => [script.fileName, script]));
+		return this.includedJobs().filter((job) => isSchedulable(job, byName.get(job.fileName)));
 	}
 
 	// --- running -----------------------------------------------------------
@@ -804,6 +847,13 @@ export class JobService {
 	async runNow(id: string): Promise<void> {
 		const job = this.findJob(id);
 		if (job === undefined || this.paths === null) return;
+		// A command registered before the script was left out can outlive the
+		// change while the folder cannot be scanned. It must not run a script
+		// the user has just taken off the list.
+		if (!this.includeRules().includes(job.fileName)) {
+			new Notice(`${job.name}: its script is not in Include files.`);
+			return;
+		}
 
 		if (!isSafeScriptPath(job.fileName)) {
 			// Reconciliation marks such a job missing, so this is only reachable
@@ -1096,33 +1146,68 @@ export class JobService {
 			await this.persistSettings();
 		}
 
-		await this.enqueueAgentWork(async () => {
-			try {
-				const labels = await listOwnedLabels(this.agentsDir, vaultLabelPrefix(this.key));
-				// One job launchd will not let go of does not stop the rest.
-				const failures: string[] = [];
-				for (const label of labels) {
-					try {
-						await removeAgent(this.agentsDir, this.domain, label);
-					} catch (error) {
-						failures.push(message(error));
-					}
-				}
-				await removeVaultLaunchers(this.helper, this.key);
-				this.lastSignature = null;
-				this.agentErrors = new Map();
-				if (failures.length === 0) {
-					new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
-				} else {
-					new Notice(
-						`Turned every job off, but launchd did not unload ${failures.length === 1 ? "one of them" : `${failures.length} of them`}: ${failures[0]}. Rescan to try again.`
-					);
-				}
-			} catch (error) {
-				new Notice(message(error));
+		try {
+			const failures = await this.unloadAllAgents();
+			if (failures.length === 0) {
+				new Notice("Unloaded this vault's jobs from launchd, and turned every job off.");
+			} else {
+				new Notice(
+					`Turned every job off, but launchd did not unload ${failures.length === 1 ? "one of them" : `${failures.length} of them`}: ${failures[0]}. Rescan to try again.`
+				);
 			}
-		});
+		} catch (error) {
+			new Notice(message(error));
+		}
 		this.notify();
+	}
+
+	/**
+	 * Unloads and deletes every agent this vault has, and returns why any that
+	 * launchd would not let go of stayed. One that will not go does not stop
+	 * the rest.
+	 */
+	private unloadAllAgents(): Promise<string[]> {
+		return this.enqueueAgentWork(async () => {
+			const labels = await listOwnedLabels(this.agentsDir, vaultLabelPrefix(this.key));
+			const failures: string[] = [];
+			for (const label of labels) {
+				try {
+					await removeAgent(this.agentsDir, this.domain, label);
+				} catch (error) {
+					failures.push(message(error));
+				}
+			}
+			await removeVaultLaunchers(this.helper, this.key);
+			this.lastSignature = null;
+			this.agentErrors = new Map();
+			return failures;
+		});
+	}
+
+	/**
+	 * The first start after upgrading from a version with the ignore lists.
+	 * Every job was turned off when the settings were read; this takes them out
+	 * of launchd as well, before any scan, so a scan that fails cannot leave an
+	 * old schedule running a script the user has not chosen again.
+	 */
+	private async unloadAfterUpgrade(): Promise<void> {
+		if (this.plugin.upgradedFromIgnoreLists !== true) return;
+		this.plugin.upgradedFromIgnoreLists = false;
+		try {
+			const failures = await this.unloadAllAgents();
+			if (failures.length > 0) {
+				new Notice(
+					`Jobs could not unload every old job from launchd: ${failures[0]}. Use Remove all managed jobs to try again.`
+				);
+				return;
+			}
+		} catch (error) {
+			new Notice(`Jobs could not unload the old jobs from launchd: ${message(error)}`);
+			return;
+		}
+		new Notice(
+			"Every job has been turned off and unloaded from launchd, since the ignore lists are gone. Turn on the jobs you want."
+		);
 	}
 
 	/**

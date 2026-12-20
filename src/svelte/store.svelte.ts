@@ -11,6 +11,12 @@ export interface JobStore {
 	 * Null until a scan has read the folder.
 	 */
 	readonly scripts: string[] | null;
+	/**
+	 * The scripts to offer under Include files. Unlike `scripts`, this keeps
+	 * what a scan that could not read every folder still found. Null until a
+	 * scan has run.
+	 */
+	readonly pickable: string[] | null;
 	/** The include list as saved. Empty means every script is a job. */
 	readonly includedFiles: string[];
 }
@@ -28,6 +34,7 @@ export function createJobStore(service: JobService): JobStore & { dispose(): voi
 	let blocked = $state<boolean>(service.isBlocked());
 	let resolvedPath = $state<string | null>(service.getResolvedPath());
 	let scripts = $state<string[] | null>(service.getScriptNames());
+	let pickable = $state<string[] | null>(service.getPickableScripts());
 	let includedFiles = $state<string[]>(service.getIncludedFiles());
 
 	const unsubscribe = service.subscribe(() => {
@@ -36,6 +43,7 @@ export function createJobStore(service: JobService): JobStore & { dispose(): voi
 		blocked = service.isBlocked();
 		resolvedPath = service.getResolvedPath();
 		scripts = service.getScriptNames();
+		pickable = service.getPickableScripts();
 		includedFiles = service.getIncludedFiles();
 	});
 
@@ -54,6 +62,9 @@ export function createJobStore(service: JobService): JobStore & { dispose(): voi
 		},
 		get scripts() {
 			return scripts;
+		},
+		get pickable() {
+			return pickable;
 		},
 		get includedFiles() {
 			return includedFiles;

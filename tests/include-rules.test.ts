@@ -8,10 +8,15 @@ import {
 
 describe("normalizeIncludeEntry", () => {
 	it("puts an entry into the form a scanned path has", () => {
-		expect(normalizeIncludeEntry("  backup.sh  ")).toBe("backup.sh");
 		expect(normalizeIncludeEntry("./tools/sync.sh")).toBe("tools/sync.sh");
 		expect(normalizeIncludeEntry("/tools//sync.sh/")).toBe("tools/sync.sh");
-		expect(normalizeIncludeEntry("tools\\sync.sh")).toBe("tools/sync.sh");
+	});
+
+	// Both are legal in a macOS filename, and the scan keeps them.
+	it("keeps spaces and backslashes, which are part of the filename", () => {
+		expect(normalizeIncludeEntry(" backup.sh")).toBe(" backup.sh");
+		expect(normalizeIncludeEntry("backup.sh ")).toBe("backup.sh ");
+		expect(normalizeIncludeEntry("tools\\sync.sh")).toBe("tools\\sync.sh");
 	});
 
 	it("rejects entries that say nothing", () => {
@@ -25,6 +30,23 @@ describe("normalizeIncludeEntry", () => {
 		expect(normalizeIncludeEntry("..")).toBeNull();
 		expect(normalizeIncludeEntry("../secrets.sh")).toBeNull();
 		expect(normalizeIncludeEntry("tools/../../secrets.sh")).toBeNull();
+	});
+});
+
+describe("createIncludeRules with filenames that differ only by a space", () => {
+	it("includes exactly the script that was picked", () => {
+		const spaced = createIncludeRules([" backup.sh"]);
+		expect(spaced.includes(" backup.sh")).toBe(true);
+		expect(spaced.includes("backup.sh")).toBe(false);
+
+		const plain = createIncludeRules(["backup.sh"]);
+		expect(plain.includes("backup.sh")).toBe(true);
+		expect(plain.includes(" backup.sh")).toBe(false);
+	});
+
+	it("follows a move of the spaced script without touching the other", () => {
+		const moves = new Map([[" backup.sh", "tools/ backup.sh"]]);
+		expect(followMoves([" backup.sh", "backup.sh"], moves)).toEqual(["tools/ backup.sh", "backup.sh"]);
 	});
 });
 

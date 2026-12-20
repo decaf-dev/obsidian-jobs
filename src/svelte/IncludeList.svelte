@@ -12,6 +12,16 @@
 	// Null until a scan has read the folder. Nothing is called missing before
 	// then: every entry would be, for as long as the first scan takes.
 	const found = $derived(store.scripts === null ? null : new Set(store.scripts));
+
+	// Taking the last entry off empties the list, and an empty list includes
+	// every script, this one too. The control says so rather than promise the
+	// opposite.
+	function removeLabel(fileName: string): string {
+		if (store.includedFiles.length === 1) {
+			return `Remove ${fileName}, the last entry. Every script in the jobs folder becomes a job again.`;
+		}
+		return `Remove ${fileName} from Include files`;
+	}
 </script>
 
 {#if store.includedFiles.length > 0}
@@ -25,7 +35,8 @@
 				<button
 					type="button"
 					class="clickable-icon jobs-include-remove"
-					aria-label="Stop including {fileName}"
+					aria-label={removeLabel(fileName)}
+					title={removeLabel(fileName)}
 					onclick={() => void service.excludeFile(fileName)}
 				>
 					<svg

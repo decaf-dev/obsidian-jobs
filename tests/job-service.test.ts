@@ -83,11 +83,6 @@ void mock.module("../src/obsidian/exec", () => ({
 	CommandNotFoundError: class extends Error {},
 }));
 
-void mock.module("../src/obsidian/commands", () => ({
-	syncJobCommands: () => new Map(),
-	removeJobCommands: () => undefined,
-}));
-
 let root: string;
 // mock.module replaces a module's exports in place, so the originals are
 // copied out first.
@@ -160,12 +155,25 @@ function job(overrides: Partial<Job> = {}): Job {
 	};
 }
 
+interface Command {
+	id: string;
+	name: string;
+	callback: () => void;
+}
+
 function makePlugin(jobs: Job[], includedFiles: string[] = []) {
+	// The real command registration runs against this, so the palette's
+	// contents can be checked rather than assumed.
+	const commands = new Map<string, Command>();
 	return {
 		settings: { ...sanitizeSettings({}), jobs, includedFiles },
+		upgradedFromIgnoreLists: false,
 		saveSettings: async () => undefined,
-		manifest: { version: "0.0.0-test" },
+		manifest: { version: "0.0.0-test", id: "jobs" },
 		app: { vault: { adapter: new StandInAdapter(vault), configDir: ".obsidian" } },
+		commands,
+		addCommand: (command: Command) => void commands.set(command.id, command),
+		removeCommand: (id: string) => void commands.delete(id),
 	};
 }
 
@@ -393,7 +401,7 @@ describe("JobService against launchd", () => {
 
 		expect(service.getViews().map((view) => view.job.name)).toEqual(["Other"]);
 		expect([...launchd.keys()]).toEqual([agentLabel(key, OTHER_ID)]);
-		expect(notices).toContain("Hello is off its schedule: its script is not in Include files.");
+		expect(notices).toContain("Hello is no longer in Include files, so it is coming off its schedule.");
 
 		// Off the list again, so every script is a job, as it was before.
 		await service.excludeFile("other.sh");
@@ -404,7 +412,7 @@ describe("JobService against launchd", () => {
 			job({ id: OTHER_ID, fileName: "other.sh", name: "Other" }),
 		]);
 		expect(await agentFiles()).toHaveLength(2);
-		expect(notices).toContain("Hello is enabled, so it is back on its schedule.");
+		expect(notices).toContain("Hello is in Include files again, so it is going back on its schedule.");
 	});
 
 	it("does not give a script a row when it turns up while others are included", async () => {
@@ -471,6 +479,147 @@ describe("JobService against launchd", () => {
 
 		expect(service.getViews().map((view) => view.job.fileName)).toEqual(["c.sh", "hello.sh"]);
 		expect(plugin.settings.jobs).toHaveLength(3);
+	});
+
+	it("keeps a left-out job as it was while its folder cannot be read", async () => {
+		if (process.getuid?.() === 0) return;
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.mkdir(path.join(folder, "archive"));
+		await writeScript("archive/old.sh");
+		const old = job({ id: "archive-old-sh-abc123", fileName: "archive/old.sh", name: "Old" });
+		const plugin = makePlugin([job(), old], ["hello.sh"]);
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+
+		await fs.chmod(path.join(folder, "archive"), 0o000);
+		try {
+			await service.refreshFromDisk();
+			await settle();
+			expect(plugin.settings.jobs).toEqual([job(), old]);
+			expect(service.getDiagnostics()).toEqual([]);
+
+			// Readable again: still the same job, not a new disabled one.
+			await fs.chmod(path.join(folder, "archive"), 0o755);
+			await service.refreshFromDisk();
+			expect(plugin.settings.jobs).toEqual([job(), old]);
+		} finally {
+			await fs.chmod(path.join(folder, "archive"), 0o755);
+		}
+	});
+
+	it("offers the scripts it could read when a folder cannot be read, so one can be picked to get past it", async () => {
+		if (process.getuid?.() === 0) return;
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.mkdir(path.join(folder, "locked"));
+		await writeScript("locked/inside.sh");
+		await fs.chmod(path.join(folder, "locked"), 0o000);
+		try {
+			const plugin = makePlugin([]);
+			service = new JobService(plugin as never);
+			await service.initialize();
+			await settle();
+
+			expect(service.getScriptNames()).toBeNull();
+			expect(service.getPickableScripts()).toEqual(["hello.sh"]);
+			expect(service.getDiagnostics()[0].message).toBe(
+				"The jobs folder could not be read, so the job list may be out of date."
+			);
+			// Nothing was reconciled against the partial list.
+			expect(plugin.settings.jobs).toEqual([]);
+
+			await service.includeFile("hello.sh");
+			await settle();
+			expect(service.getDiagnostics()).toEqual([]);
+			expect(service.getViews().map((view) => view.job.fileName)).toEqual(["hello.sh"]);
+		} finally {
+			await fs.chmod(path.join(folder, "locked"), 0o755);
+		}
+	});
+
+	it("takes a script off the command palette when it is left out, even while the folder cannot be read", async () => {
+		await writeScript("other.sh");
+		const plugin = makePlugin([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })]);
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+		expect([...plugin.commands.keys()]).toEqual([`run-${JOB_ID}`, `run-${OTHER_ID}`]);
+		const staleRun = plugin.commands.get(`run-${JOB_ID}`)!.callback;
+
+		scanFails = true;
+		await service.includeFile("other.sh");
+		await settle();
+
+		expect([...plugin.commands.keys()]).toEqual([`run-${OTHER_ID}`]);
+		// A callback held from before the change does not run the script.
+		notices.length = 0;
+		staleRun();
+		await settle();
+		expect(notices).toEqual(["Hello: its script is not in Include files."]);
+		expect(service.getViews().some((view) => view.running)).toBe(false);
+	});
+
+	it("does not announce a schedule for a job whose script cannot run", async () => {
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.writeFile(path.join(folder, "other.sh"), "#!/bin/sh\n", { mode: 0o644 });
+		await fs.chmod(path.join(folder, "other.sh"), 0o644);
+		service = makeService([job(), job({ id: OTHER_ID, fileName: "other.sh", name: "Other" })], ["hello.sh"]);
+		await service.initialize();
+		await settle();
+		notices.length = 0;
+
+		await service.excludeFile("hello.sh");
+		await settle();
+
+		expect(notices.some((text) => text.startsWith("Other"))).toBe(false);
+		expect([...launchd.keys()]).toEqual([agentLabel(key, JOB_ID)]);
+	});
+
+	it("unloads every job on the first start after upgrading from the ignore lists", async () => {
+		// What 0.9.0 left: an enabled job, loaded, whose script was deleted
+		// while Obsidian was closed, and a script of the same name in a folder
+		// the ignore lists kept out.
+		const label = agentLabel(key, "backup-sh-abc123");
+		await fs.mkdir(agentsDir, { recursive: true });
+		await fs.writeFile(path.join(agentsDir, `${label}.plist`), "<plist/>");
+		launchd.set(label, { running: false });
+		const folder = path.join(vault, ".obsidian", "jobs");
+		await fs.mkdir(path.join(folder, "lib"));
+		await writeScript("lib/backup.sh");
+
+		const plugin = makePlugin([]);
+		plugin.settings = sanitizeSettings({
+			jobs: [job({ id: "backup-sh-abc123", fileName: "backup.sh", name: "Backup" }), job()],
+			ignoredFolders: ["lib"],
+			ignoredFiles: [],
+		});
+		plugin.upgradedFromIgnoreLists = true;
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+
+		expect([...launchd.keys()]).toEqual([]);
+		expect(await agentFiles()).toEqual([]);
+		expect(plugin.settings.jobs.every((entry) => !entry.enabled)).toBe(true);
+		expect(notices.some((text) => text.startsWith("Every job has been turned off"))).toBe(true);
+	});
+
+	it("unloads every job after the upgrade even when the first scan fails", async () => {
+		const label = agentLabel(key, JOB_ID);
+		await fs.mkdir(agentsDir, { recursive: true });
+		await fs.writeFile(path.join(agentsDir, `${label}.plist`), "<plist/>");
+		launchd.set(label, { running: false });
+
+		scanFails = true;
+		const plugin = makePlugin([]);
+		plugin.settings = sanitizeSettings({ jobs: [job()], ignoredFolders: [], ignoredFiles: [] });
+		plugin.upgradedFromIgnoreLists = true;
+		service = new JobService(plugin as never);
+		await service.initialize();
+		await settle();
+
+		expect(launchd.has(label)).toBe(false);
+		expect(await agentFiles()).toEqual([]);
 	});
 
 	it("says so when an access check cannot start, rather than that it is waiting", async () => {

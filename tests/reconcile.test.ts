@@ -245,3 +245,30 @@ describe("makeJobId", () => {
 		);
 	});
 });
+
+describe("reconcileJobs with paths the scan did not look at", () => {
+	const inArchive = (fileName: string) => fileName.startsWith("archive/");
+
+	it("keeps a job under a folder the scan stepped past, exactly as it was", () => {
+		const hidden = job({ fileName: "archive/old.sh", name: "Old", enabled: true });
+		const result = reconcileJobs([job({ fileName: "top.sh" }), hidden], ["top.sh"], ids, inArchive);
+
+		expect(result.jobs).toEqual([job({ fileName: "top.sh" }), hidden]);
+		expect(result.removed).toEqual([]);
+		expect(result.changed).toBe(false);
+	});
+
+	it("does not take it for a script that moved to a folder the scan could read", () => {
+		const hidden = job({ fileName: "archive/backup.sh", name: "Old backup", enabled: true });
+		const result = reconcileJobs([hidden], ["tools/backup.sh"], ids, inArchive);
+
+		expect(result.moved).toEqual([]);
+		expect(result.jobs[0]).toEqual(hidden);
+		expect(result.added.map((entry) => [entry.fileName, entry.enabled])).toEqual([["tools/backup.sh", false]]);
+	});
+
+	it("still removes a job outside that folder whose script is gone", () => {
+		const result = reconcileJobs([job({ fileName: "gone.sh" })], [], ids, inArchive);
+		expect(result.removed.map((entry) => entry.fileName)).toEqual(["gone.sh"]);
+	});
+});

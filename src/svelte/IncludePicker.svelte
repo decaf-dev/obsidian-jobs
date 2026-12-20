@@ -9,7 +9,9 @@
 
 	let { service, store }: Props = $props();
 
-	const scripts = $derived(store.scripts ?? []);
+	// What the last scan could read, even when it could not read every folder:
+	// picking scripts outside an unreadable folder is how the scan gets past it.
+	const scripts = $derived(store.pickable ?? []);
 	// A script already on the list has nothing left to choose.
 	const choices = $derived(scripts.filter((fileName) => !store.includedFiles.includes(fileName)));
 	const prompt = $derived(

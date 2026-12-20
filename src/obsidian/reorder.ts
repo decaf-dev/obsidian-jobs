@@ -35,9 +35,9 @@ export function moveJob(
  * The same move, for a list shown with some of its jobs left out.
  *
  * `toIndex` is a position among the jobs `isShown` accepts, which is the only
- * numbering the screen has. It is turned into the place of the job shown
- * there, so the job lands where it was dropped and the ones not shown keep
- * their places around it.
+ * numbering the screen has. The jobs shown are reordered among themselves and
+ * put back into the slots they already filled, so every job not shown stays
+ * at exactly the index it had and comes back there when it is shown again.
  */
 export function moveShownJob(
 	jobs: readonly Job[],
@@ -45,9 +45,20 @@ export function moveShownJob(
 	id: string,
 	toIndex: number
 ): Job[] | null {
-	if (!Number.isFinite(toIndex)) return null;
-	const shown = jobs.filter(isShown);
-	if (shown.length === 0) return null;
-	const target = shown[Math.min(Math.max(Math.trunc(toIndex), 0), shown.length - 1)];
-	return moveJob(jobs, id, jobs.indexOf(target));
+	const slots: number[] = [];
+	jobs.forEach((job, index) => {
+		if (isShown(job)) slots.push(index);
+	});
+	const reordered = moveJob(
+		slots.map((slot) => jobs[slot]),
+		id,
+		toIndex
+	);
+	if (reordered === null) return null;
+
+	const next = [...jobs];
+	slots.forEach((slot, position) => {
+		next[slot] = reordered[position];
+	});
+	return next;
 }

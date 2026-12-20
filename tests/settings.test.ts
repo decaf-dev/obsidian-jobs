@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { DEFAULT_SCHEDULE } from "../src/obsidian/schedule";
-import { DEFAULT_SETTINGS, isSafeJobId, sanitizeSettings } from "../src/obsidian/settings";
+import {
+	DEFAULT_SETTINGS,
+	isFromBeforeIncludeFiles,
+	isSafeJobId,
+	sanitizeSettings,
+} from "../src/obsidian/settings";
 import type { Job, JobsSettings } from "../src/obsidian/settings";
 
 const job: Job = {
@@ -76,7 +81,7 @@ describe("sanitizeSettings", () => {
 		expect(settings.includedFiles).toEqual(["backup.sh", "tools/sync.sh"]);
 	});
 
-	it("turns the ignore lists of an earlier version into the scripts that were jobs", () => {
+	it("turns every job off in settings from a version with the ignore lists, and drops the lists", () => {
 		const settings = sanitizeSettings({
 			jobs: [
 				job,
@@ -87,16 +92,27 @@ describe("sanitizeSettings", () => {
 			ignoredFolders: ["lib"],
 			ignoredFiles: [],
 		});
-		expect(settings.includedFiles).toEqual(["backup.sh", "tools/sync.sh"]);
-		expect(settings.jobs.map((entry) => entry.enabled)).toEqual([true, false, false]);
+		expect(settings.jobs.map((entry) => entry.enabled)).toEqual([false, false, false]);
+		// Names and schedules are kept for when the user turns a job back on.
+		expect(settings.jobs[0]).toEqual({ ...job, enabled: false });
+		expect(settings.includedFiles).toEqual([]);
 		expect(settings).not.toHaveProperty("ignoredFolders");
 		expect(settings).not.toHaveProperty("ignoredFiles");
 	});
 
-	it("includes every script when the earlier version ignored nothing", () => {
+	it("turns every job off even when the earlier version ignored nothing", () => {
 		const settings = sanitizeSettings({ jobs: [job], ignoredFolders: [], ignoredFiles: [] });
 		expect(settings.includedFiles).toEqual([]);
-		expect(settings.jobs[0].enabled).toBe(true);
+		expect(settings.jobs[0].enabled).toBe(false);
+	});
+
+	it("tells settings from before Include files apart from later ones", () => {
+		expect(isFromBeforeIncludeFiles({ jobs: [], ignoredFolders: [], ignoredFiles: [] })).toBe(true);
+		expect(isFromBeforeIncludeFiles({ ignoredFiles: ["a.sh"] })).toBe(true);
+		expect(isFromBeforeIncludeFiles({ jobs: [], includedFiles: [] })).toBe(false);
+		expect(isFromBeforeIncludeFiles({ includedFiles: [], ignoredFolders: ["lib"] })).toBe(false);
+		expect(isFromBeforeIncludeFiles({})).toBe(false);
+		expect(isFromBeforeIncludeFiles(null)).toBe(false);
 	});
 
 	it("leaves an include list alone once there is one", () => {

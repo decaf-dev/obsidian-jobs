@@ -122,6 +122,31 @@ describe("moveShownJob", () => {
 		expect(shown(moveShownJob(mixed(), isShown, idOf("c.sh"), 1))).toEqual(["a.sh", "c.sh", "b.sh"]);
 	});
 
+	it("leaves every job that is not shown at the index it had", () => {
+		// a.sh dropped on b.sh's place, past x.sh, which is not shown.
+		const short = ["a.sh", "x.sh", "b.sh"].map(job);
+		expect(names(moveShownJob(short, isShown, idOf("a.sh"), 1) ?? [])).toEqual(["b.sh", "x.sh", "a.sh"]);
+
+		expect(names(moveShownJob(mixed(), isShown, idOf("a.sh"), 2) ?? [])).toEqual([
+			"b.sh",
+			"x.sh",
+			"c.sh",
+			"y.sh",
+			"a.sh",
+		]);
+		expect(names(moveShownJob(mixed(), isShown, idOf("c.sh"), 0) ?? [])).toEqual([
+			"c.sh",
+			"x.sh",
+			"a.sh",
+			"y.sh",
+			"b.sh",
+		]);
+	});
+
+	it("does not move a job that is not shown", () => {
+		expect(moveShownJob(mixed(), isShown, idOf("x.sh"), 0)).toBeNull();
+	});
+
 	it("keeps every job, shown or not", () => {
 		const result = moveShownJob(mixed(), isShown, idOf("a.sh"), 2);
 		expect(names(result ?? []).sort()).toEqual(["a.sh", "b.sh", "c.sh", "x.sh", "y.sh"]);

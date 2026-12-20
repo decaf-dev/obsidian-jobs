@@ -30,7 +30,7 @@ async function write(relative: string, contents = "#!/bin/sh\n", mode = 0o755): 
 /** Names only, in the order the scan returned them. */
 async function scan(included: string[] = []): Promise<string[]> {
 	const { needsFolder } = createIncludeRules(included);
-	return (await scanScripts(paths, needsFolder)).map((script) => script.fileName);
+	return (await scanScripts(paths, needsFolder)).scripts.map((script) => script.fileName);
 }
 
 beforeEach(async () => {
@@ -102,7 +102,7 @@ describe("scanScripts", () => {
 		await write("backup/plain.sh", "echo hi\n", 0o644);
 		await write("backup/ready.sh", "#!/bin/sh\necho hi\n", 0o755);
 
-		const scripts = await scanScripts(paths);
+		const { scripts } = await scanScripts(paths);
 		expect(scripts).toEqual([
 			{ fileName: "backup/plain.sh", executable: false, hasShebang: false, readError: null },
 			{ fileName: "backup/ready.sh", executable: true, hasShebang: true, readError: null },
@@ -117,7 +117,7 @@ describe("scanScripts", () => {
 		async () => {
 			await write("backup/locked.sh", "#!/bin/sh\n", 0o311);
 
-			const scripts = await scanScripts(paths);
+			const { scripts } = await scanScripts(paths);
 			expect(scripts).toHaveLength(1);
 			expect(scripts[0]).toMatchObject({
 				fileName: "backup/locked.sh",
@@ -170,37 +170,51 @@ describe("scanScripts", () => {
 		expect(await scan()).toEqual(["a/b/c/d/e/f/g/h/deep.sh"]);
 	});
 
-	it("throws rather than reporting an unreadable folder as empty", async () => {
+	it("reports an unreadable folder as an error rather than as empty, and lists the rest", async () => {
 		// Running as root defeats the permission bits entirely.
 		if (process.getuid?.() === 0) return;
+		await write("top.sh");
 		await write("backup/nightly.sh");
 		await fs.chmod(path.join(root, "backup"), 0o000);
 
-		expect(scanScripts(paths)).rejects.toThrow(/backup:/);
+		const result = await scanScripts(paths);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toMatch(/^backup:/);
+		// Enough to pick from, so a script can be picked to get past the folder.
+		expect(result.scripts.map((script) => script.fileName)).toEqual(["top.sh"]);
+		expect(result.skippedFolders).toEqual([]);
 	});
 
-	it("still throws when an included script sits in the unreadable folder", async () => {
+	it("still reports an error when an included script sits in the unreadable folder", async () => {
 		if (process.getuid?.() === 0) return;
 		await write("backup/tools/nightly.sh");
 		await fs.chmod(path.join(root, "backup"), 0o000);
 
-		expect(scan(["backup/tools/nightly.sh"])).rejects.toThrow(/backup:/);
+		const { needsFolder } = createIncludeRules(["backup/tools/nightly.sh"]);
+		const result = await scanScripts(paths, needsFolder);
+		expect(result.errors[0]).toMatch(/^backup:/);
 	});
 
-	it("steps past an unreadable folder that holds no included script", async () => {
+	it("steps past an unreadable folder that holds no included script, and says it did", async () => {
 		if (process.getuid?.() === 0) return;
 		await write("top.sh");
 		await write("backup/nightly.sh");
 		await write("backups/weekly.sh");
 		await fs.chmod(path.join(root, "backup"), 0o000);
 
-		expect(await scan(["top.sh", "backups/weekly.sh"])).toEqual(["top.sh", "backups/weekly.sh"]);
+		const { needsFolder } = createIncludeRules(["top.sh", "backups/weekly.sh"]);
+		const result = await scanScripts(paths, needsFolder);
+		expect(result.scripts.map((script) => script.fileName)).toEqual(["top.sh", "backups/weekly.sh"]);
+		expect(result.skippedFolders).toEqual(["backup"]);
+		expect(result.errors).toEqual([]);
 	});
 
-	it("throws when the jobs folder itself cannot be read", async () => {
+	it("reports an error when the jobs folder itself cannot be read", async () => {
 		await fs.rm(root, { recursive: true, force: true });
 		await fs.writeFile(root, "not a folder");
 
-		expect(scanScripts(paths)).rejects.toThrow();
+		const result = await scanScripts(paths);
+		expect(result.errors).toHaveLength(1);
+		expect(result.scripts).toEqual([]);
 	});
 });

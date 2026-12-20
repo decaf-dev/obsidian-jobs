@@ -88,7 +88,9 @@ A script that is left out is only hidden. Its name, schedule and enable toggle a
 
 If an included script is deleted, its entry stays on the list marked **Not in the jobs folder** until you take it off. If it is moved to another folder, the entry follows it, by the same rule as [the job does](#moving-a-script).
 
-A folder the plugin cannot read stops the scan rather than being treated as empty — an unreadable folder and a folder whose scripts have all been deleted look the same from the outside, and acting on the second reading would silently unschedule your jobs. The error names the folder. Once **Include files** lists scripts and none of them are in that folder, the scan steps past it instead.
+A folder the plugin cannot read stops the scan rather than being treated as empty — an unreadable folder and a folder whose scripts have all been deleted look the same from the outside, and acting on the second reading would silently unschedule your jobs. The error names the folder, and **Include files** still offers the scripts the scan could reach. Once it lists scripts and none of them are in that folder, the scan steps past it instead, and any job whose script is in that folder is kept as it is until the folder can be read again.
+
+Upgrading from a version with **Ignored folders** and **Ignored files** does not carry those lists over. They are deleted from the settings, every job is turned off and unloaded from launchd, and **Include files** starts empty. Names and schedules are kept: turn on the jobs you want, and pick scripts to leave the rest out.
 
 ### Moving a script
 

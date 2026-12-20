@@ -23,11 +23,17 @@ export interface ReconcileResult {
  * user gave it — the re-link pass runs first for exactly that reason.
  *
  * `newId` is injected so this stays pure and testable.
+ *
+ * `unobserved` names the paths the scan did not look at, such as a folder it
+ * could not read and stepped past. A job there is kept exactly as it is: it is
+ * not dropped, and it is not taken for a script that moved, since a script of
+ * the same name turning up elsewhere says nothing about one nobody could see.
  */
 export function reconcileJobs(
 	jobs: readonly Job[],
 	filePaths: readonly string[],
-	newId: (fileName: string) => string
+	newId: (fileName: string) => string,
+	unobserved: (fileName: string) => boolean = () => false
 ): ReconcileResult {
 	const present = new Set(filePaths);
 	let changed = false;
@@ -49,7 +55,7 @@ export function reconcileJobs(
 	// nothing is deleted until the re-link pass has had a look.
 	const orphansByName = new Map<string, Job[]>();
 	for (const job of kept) {
-		if (present.has(job.fileName)) continue;
+		if (present.has(job.fileName) || unobserved(job.fileName)) continue;
 		push(orphansByName, baseName(job.fileName), job);
 	}
 
@@ -89,6 +95,10 @@ export function reconcileJobs(
 		}
 
 		const missing = !present.has(job.fileName);
+		if (missing && unobserved(job.fileName)) {
+			next.push(job);
+			continue;
+		}
 		if (missing) {
 			// The script is not on disk, so the job describes a file that no
 			// longer exists. Its launchd agent goes with it, because the caller

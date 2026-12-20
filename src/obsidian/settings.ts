@@ -120,29 +120,20 @@ function sanitizeJob(input: unknown): Job | null {
 }
 
 /**
- * Carries the two ignore lists of an earlier version over to `includedFiles`.
+ * Whether `data.json` was written by a version from before Include files,
+ * which saved the two ignore lists, empty or not, and had no include list.
  *
- * Those lists are gone, and a script they kept out would otherwise come back
- * the moment they stopped being read, on its old schedule if it had been
- * enabled before it was ignored. So the scripts that were jobs at the time
- * become the include list, which leaves the job list as it was, and a job that
- * was being kept out is turned off as well, so including it later is a
- * decision rather than a surprise.
- *
- * `missing` is how the earlier version marked a job its ignore lists excluded.
+ * Nothing is carried over from such a file. Every job is turned off, the old
+ * lists are dropped, and the caller saves the result straight away and unloads
+ * the vault's jobs from launchd, so the user starts from a job list where
+ * nothing runs until they turn it on. Working out which scripts the old lists
+ * meant to keep out could guess wrong, and a wrong guess here would put a
+ * script on a schedule nobody chose for it.
  */
-function migrateIgnoreLists(value: Record<string, unknown>, jobs: Job[]): string[] | null {
-	if ("includedFiles" in value) return null;
-	if (stringList(value.ignoredFolders).length === 0 && stringList(value.ignoredFiles).length === 0) {
-		return null;
-	}
-
-	const included: string[] = [];
-	for (const job of jobs) {
-		if (job.missing) job.enabled = false;
-		else included.push(job.fileName);
-	}
-	return sanitizeIncludeList(included);
+export function isFromBeforeIncludeFiles(stored: unknown): boolean {
+	if (typeof stored !== "object" || stored === null) return false;
+	if ("includedFiles" in stored) return false;
+	return "ignoredFolders" in stored || "ignoredFiles" in stored;
 }
 
 /**
@@ -164,6 +155,10 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		jobs.push(job);
 	}
 
+	if (isFromBeforeIncludeFiles(stored)) {
+		for (const job of jobs) job.enabled = false;
+	}
+
 	const logMaxBytes = value.logMaxBytes;
 
 	return {
@@ -177,6 +172,6 @@ export function sanitizeSettings(stored: unknown): JobsSettings {
 		// On unless it was switched off: anything that is not a plain false,
 		// a missing value included, takes the default.
 		backgroundPriority: value.backgroundPriority !== false,
-		includedFiles: migrateIgnoreLists(value, jobs) ?? sanitizeIncludeList(value.includedFiles),
+		includedFiles: sanitizeIncludeList(value.includedFiles),
 	};
 }

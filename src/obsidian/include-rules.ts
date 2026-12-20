@@ -24,16 +24,19 @@ export interface IncludeRules {
 /**
  * Puts one entry into the form a scanned path has, or returns null for one that
  * could never match a script inside the jobs folder.
+ *
+ * Only what a scanned path can never contain is tidied: a leading `./`, and
+ * repeated, leading or trailing slashes. Spaces and backslashes are left as
+ * they are, because both can be part of a real filename on macOS, and
+ * changing them would make the entry name some other script, or none.
  */
 export function normalizeIncludeEntry(entry: string): string | null {
 	const cleaned = entry
-		.trim()
-		.replace(/\\/g, "/")
 		.replace(/^\.\//, "")
 		.replace(/\/+/g, "/")
 		.replace(/^\/+|\/+$/g, "");
 
-	if (cleaned === "" || cleaned === ".") return null;
+	if (cleaned.trim() === "" || cleaned === ".") return null;
 	if (cleaned.split("/").some((segment) => segment === "." || segment === "..")) return null;
 	return cleaned;
 }

@@ -49,6 +49,25 @@ function isReserved(name: string): boolean {
 	return name === LOGS_DIR_NAME || name === LOCKS_DIR_NAME || name === RUNNER_FILE_NAME;
 }
 
+/** What one scan found. */
+export interface ScanResult {
+	/** Every script the scan could see, in `byFolderThenName` order. */
+	scripts: ScriptInfo[];
+	/**
+	 * Folders that could not be read but were stepped past, because no included
+	 * script sits in them. A script under one is neither present nor gone: the
+	 * scan simply did not look, so a job for it must be left as it is.
+	 */
+	skippedFolders: string[];
+	/**
+	 * Why a folder the scan needed could not be read. When there is one,
+	 * `scripts` is only what the rest of the folder held, which is enough to
+	 * offer in the settings tab but must not be reconciled against: a script
+	 * missing from it may only be out of sight.
+	 */
+	errors: string[];
+}
+
 /**
  * Lists every script in the jobs folder, including the ones in subfolders and
  * the ones the include list leaves out: the settings tab offers those to pick
@@ -59,17 +78,16 @@ function isReserved(name: string): boolean {
  * hand-written walk rather than a recursive `readdir`, because a symlink back
  * to a folder above it has to be recognised rather than followed.
  *
- * Throws when a folder cannot be read. Returning a short list would be
- * indistinguishable from scripts having been deleted, and callers act on that
- * by unloading jobs from launchd. The exception is a folder `needsFolder`
- * rules out: no included script sits in it, so nothing is scheduled from it
- * and there is nothing to get wrong by stepping past it.
+ * A folder that cannot be read is reported in `errors`, and the walk carries
+ * on with the rest so there is still a list to pick from. The exception is a
+ * folder `needsFolder` rules out: no included script sits in it, so nothing is
+ * scheduled from it, and it goes in `skippedFolders` instead.
  */
 export async function scanScripts(
 	paths: JobPaths,
 	needsFolder: NeedsFolder = () => true
-): Promise<ScriptInfo[]> {
-	const scripts: ScriptInfo[] = [];
+): Promise<ScanResult> {
+	const result: ScanResult = { scripts: [], skippedFolders: [], errors: [] };
 	// The chain starts at the root's real path so a symlink pointing back at
 	// the jobs folder is recognised as the cycle it is.
 	let root: string;
@@ -78,9 +96,9 @@ export async function scanScripts(
 	} catch {
 		root = paths.folder;
 	}
-	await walk(paths.folder, "", 0, needsFolder, scripts, [root]);
-	scripts.sort(byFolderThenName);
-	return scripts;
+	await walk(paths.folder, "", 0, needsFolder, result, [root]);
+	result.scripts.sort(byFolderThenName);
+	return result;
 }
 
 async function walk(
@@ -88,10 +106,11 @@ async function walk(
 	relativeDir: string,
 	depth: number,
 	needsFolder: NeedsFolder,
-	out: ScriptInfo[],
+	result: ScanResult,
 	ancestors: readonly string[]
 ): Promise<void> {
 	const absoluteDir = relativeDir === "" ? root : path.join(root, relativeDir);
+	const out = result.scripts;
 
 	let entries: nodeFs.Dirent[];
 	try {
@@ -100,8 +119,12 @@ async function walk(
 		// A folder deleted while the scan was walking it is not a failure; the
 		// next scan sees whatever is actually there.
 		if (isNotFound(error)) return;
-		if (relativeDir !== "" && !needsFolder(relativeDir)) return;
-		throw new Error(readFailure(relativeDir, error));
+		if (relativeDir !== "" && !needsFolder(relativeDir)) {
+			result.skippedFolders.push(relativeDir);
+			return;
+		}
+		result.errors.push(readFailure(relativeDir, error));
+		return;
 	}
 
 	for (const entry of entries) {
@@ -114,7 +137,7 @@ async function walk(
 		if (entry.isDirectory()) {
 			// A real directory inside a real directory: its real path follows
 			// from its parent's, with no syscall needed to ask.
-			await descend(root, relative, depth, needsFolder, out, ancestors, {
+			await descend(root, relative, depth, needsFolder, result, ancestors, {
 				real: `${ancestors[ancestors.length - 1]}/${entry.name}`,
 			});
 			continue;
@@ -137,7 +160,7 @@ async function walk(
 				continue;
 			}
 			if (target.isDirectory()) {
-				await descend(root, relative, depth, needsFolder, out, ancestors, { link: absolute });
+				await descend(root, relative, depth, needsFolder, result, ancestors, { link: absolute });
 				continue;
 			}
 			if (!target.isFile()) continue;
@@ -182,7 +205,7 @@ async function descend(
 	relative: string,
 	depth: number,
 	needsFolder: NeedsFolder,
-	out: ScriptInfo[],
+	result: ScanResult,
 	ancestors: readonly string[],
 	target: { real: string } | { link: string }
 ): Promise<void> {
@@ -200,7 +223,7 @@ async function descend(
 	}
 	if (ancestors.includes(real)) return;
 
-	await walk(root, relative, depth + 1, needsFolder, out, [...ancestors, real]);
+	await walk(root, relative, depth + 1, needsFolder, result, [...ancestors, real]);
 }
 
 async function record(
@@ -265,7 +288,7 @@ function isNotFound(error: unknown): boolean {
 function readFailure(relativeDir: string, error: unknown): string {
 	const reason = error instanceof Error ? error.message : String(error);
 	if (relativeDir === "") return reason;
-	return `${relativeDir}: ${reason}. A folder is skipped once Include files lists scripts and none of them are in it.`;
+	return `${relativeDir}: ${reason}. Pick scripts under Include files, none of them in this folder, and the scan steps past it.`;
 }
 
 async function startsWithShebang(fullPath: string): Promise<boolean> {
