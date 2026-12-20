@@ -35,6 +35,9 @@
 	const scheduleId = $derived(`jobs-schedule-${job.id}`);
 	const errors = $derived(view.diagnostics.filter((d) => d.level === "error"));
 	const warnings = $derived(view.diagnostics.filter((d) => d.level === "warning"));
+	// A manual job is never handed to launchd, so there is nothing to switch
+	// on or off, and nothing that can fail to be scheduled.
+	const manual = $derived(job.schedule.kind === "manual");
 	const canEnable = $derived(!blocked && errors.length === 0);
 	// A job that develops a problem after it was turned on must still be
 	// switchable off, so the guard covers turning one on and nothing else.
@@ -142,36 +145,38 @@
 				{:else}
 					<span>Has not run yet.</span>
 				{/if}
-				{#if job.enabled && !view.scheduled}
+				{#if job.enabled && !manual && !view.scheduled}
 					<span class="jobs-error">Not scheduled.</span>
 				{/if}
 			</div>
 
 			<div class="jobs-job-controls">
-				<!-- Obsidian's own toggle, hand-rolled rather than mounted through
-				     ToggleComponent: the classes are all its stylesheet needs, and
-				     a real checkbox keeps the keyboard and label behaviour the API
-				     would otherwise have to re-implement. The label has to wrap the
-				     switch, because the input inside it is transparent and covers
-				     only the left edge. -->
-				<label class="jobs-toggle" title={toggleTitle}>
-					<span
-						class="checkbox-container"
-						class:is-enabled={job.enabled}
-						class:is-disabled={toggleDisabled}
-					>
-						<input
-							type="checkbox"
-							aria-label="Enabled"
-							checked={job.enabled}
-							disabled={toggleDisabled}
-							onchange={(e) =>
-								void service.updateJob(job.id, {
-									enabled: (e.currentTarget as HTMLInputElement).checked,
-								})}
-						/>
-					</span>
-				</label>
+				{#if !manual}
+					<!-- Obsidian's own toggle, hand-rolled rather than mounted through
+					     ToggleComponent: the classes are all its stylesheet needs, and
+					     a real checkbox keeps the keyboard and label behaviour the API
+					     would otherwise have to re-implement. The label has to wrap the
+					     switch, because the input inside it is transparent and covers
+					     only the left edge. -->
+					<label class="jobs-toggle" title={toggleTitle}>
+						<span
+							class="checkbox-container"
+							class:is-enabled={job.enabled}
+							class:is-disabled={toggleDisabled}
+						>
+							<input
+								type="checkbox"
+								aria-label="Enabled"
+								checked={job.enabled}
+								disabled={toggleDisabled}
+								onchange={(e) =>
+									void service.updateJob(job.id, {
+										enabled: (e.currentTarget as HTMLInputElement).checked,
+									})}
+							/>
+						</span>
+					</label>
+				{/if}
 
 				<div class="jobs-job-buttons">
 					<button

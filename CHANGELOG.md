@@ -7,6 +7,10 @@ Entries are grouped by date rather than by version.
 
 ## 2026-12-20
 
+### Added
+
+-   **A Manual schedule**, for a job that only runs when you run it. Nothing is registered with launchd for it, so it has no enable toggle and no **Also run at login**
+
 ### Changed
 
 -   **Include files replaces Ignored folders and Ignored files.** Rather than typing what to leave out, pick the scripts that should be jobs from a dropdown of the `.sh` files in the jobs folder. With nothing picked every script is a job, as before. Once one is picked, only the picked scripts are: the rest leave the job list, the command palette and launchd, and keep their names and schedules for when they are included again. An entry is a script's whole path, and follows the script if it is moved to another folder

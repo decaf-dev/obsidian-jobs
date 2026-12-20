@@ -31,7 +31,8 @@
 
 	// One list answers "how often?" in one step. Asking for the unit first and
 	// the number second reads as the same question twice. The choices are in
-	// three runs, which the menu separates: minutes, hours, then the calendar.
+	// runs, which the menu separates: minutes, hours, the calendar, and last
+	// the one that is no schedule at all.
 	const MINUTE_CHOICES: readonly Choice[] = MINUTE_STEPS.map((every) => ({
 		key: `minutes:${every}`,
 		label: `Every ${every} minutes`,
@@ -53,7 +54,9 @@
 		{ key: "login", label: "Only at login", kind: "login" },
 	];
 
-	const CHOICES = [...MINUTE_CHOICES, ...HOUR_CHOICES, ...CALENDAR_CHOICES];
+	const MANUAL_CHOICE: Choice = { key: "manual", label: "Manual", kind: "manual" };
+
+	const CHOICES = [...MINUTE_CHOICES, ...HOUR_CHOICES, ...CALENDAR_CHOICES, MANUAL_CHOICE];
 
 	const choiceKey = $derived(
 		value.kind === "minutes" || value.kind === "hours" ? `${value.kind}:${value.every}` : value.kind
@@ -76,7 +79,8 @@
 	// there is no draft to keep and nothing half-finished can reach launchd.
 	// The last line under the controls: everything chosen above, in words.
 	const note = $derived.by(() => {
-		const login = runAtLogin && value.kind !== "login" ? ", and each time you log in" : "";
+		const login =
+			runAtLogin && value.kind !== "login" && value.kind !== "manual" ? ", and each time you log in" : "";
 		const when = `${describeSchedule(value)}${login}`;
 		return value.kind === "monthly" && value.day > 28
 			? `${when}. Months that are too short are skipped.`
@@ -139,6 +143,8 @@
 		{#each CALENDAR_CHOICES as choice (choice.key)}
 			<option value={choice.key}>{choice.label}</option>
 		{/each}
+		<hr />
+		<option value={MANUAL_CHOICE.key}>{MANUAL_CHOICE.label}</option>
 	</select>
 
 	{#if value.kind === "daily" || value.kind === "weekly" || value.kind === "monthly"}
@@ -193,8 +199,9 @@
 	{/if}
 
 	<!-- With the other controls, above the line that sums them up. Below it,
-	     the checkbox read as an afterthought to the description. -->
-	{#if value.kind !== "login"}
+	     the checkbox read as an afterthought to the description. A manual job
+	     has no agent for launchd to start at login, so it has no checkbox. -->
+	{#if value.kind !== "login" && value.kind !== "manual"}
 		<label class="jobs-schedule-login">
 			<input
 				type="checkbox"

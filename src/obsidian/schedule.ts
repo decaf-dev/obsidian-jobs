@@ -13,7 +13,9 @@ export type Schedule =
 	| { kind: "daily"; hour: number; minute: number }
 	| { kind: "weekly"; weekdays: number[]; hour: number; minute: number }
 	| { kind: "monthly"; day: number; hour: number; minute: number }
-	| { kind: "login" };
+	| { kind: "login" }
+	/** Never handed to launchd: runs only when the user runs it. */
+	| { kind: "manual" };
 
 export type ScheduleKind = Schedule["kind"];
 
@@ -119,6 +121,9 @@ export function validateSchedule(input: unknown): ScheduleValidation {
 		case "login":
 			return { ok: true, schedule: { kind: "login" } };
 
+		case "manual":
+			return { ok: true, schedule: { kind: "manual" } };
+
 		default:
 			return { ok: false, error: "Pick a schedule." };
 	}
@@ -137,7 +142,8 @@ export interface CalendarInterval {
 
 /**
  * The calendar entries a schedule expands to. Empty for a job that only runs
- * at login, which has no calendar entry at all.
+ * at login, which has no calendar entry at all, and for a manual job, which
+ * has no agent at all.
  */
 export function toCalendarIntervals(schedule: Schedule): CalendarInterval[] {
 	switch (schedule.kind) {
@@ -166,6 +172,7 @@ export function toCalendarIntervals(schedule: Schedule): CalendarInterval[] {
 		case "monthly":
 			return [{ Day: schedule.day, Hour: schedule.hour, Minute: schedule.minute }];
 		case "login":
+		case "manual":
 			return [];
 	}
 }
@@ -253,6 +260,8 @@ export function describeSchedule(schedule: Schedule): string {
 			return `On the ${ordinal(schedule.day)} of every month at ${formatTime(schedule.hour, schedule.minute)}`;
 		case "login":
 			return "Each time you log in";
+		case "manual":
+			return "Only when you run it, with Run now or the command palette";
 	}
 }
 
@@ -280,6 +289,7 @@ export function withKind(schedule: Schedule, kind: ScheduleKind): Schedule {
 		case "monthly":
 			return { kind, day: 1, ...time };
 		case "login":
+		case "manual":
 			return { kind };
 	}
 }
