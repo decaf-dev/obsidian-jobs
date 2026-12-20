@@ -51,6 +51,7 @@ import {
 	removeAgentsSync,
 } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
+import { descendants, parseLockPid, parseProcessTable } from "./process-tree";
 import { moveShownJob } from "./reorder";
 import {
 	PATH_PROBE_COMMAND,
@@ -77,6 +78,7 @@ import { isVaultGone } from "./vault-presence";
 import {
 	fileUrl,
 	getJobPaths,
+	getLockPath,
 	getLogPath,
 	getScriptPath,
 	getSkipLoadPath,
@@ -124,6 +126,8 @@ const RETRY_MAX_MS = 30 * 60_000;
 /** How often polling tries again to build a helper app that failed to build. */
 const HELPER_RETRY_MS = 5 * 60_000;
 const SYNC_DEBOUNCE_MS = 800;
+/** How long a run being stopped gets to handle SIGTERM before it is sent SIGKILL. */
+const STOP_GRACE_MS = 5_000;
 /** How long an access check waits for the user to answer macOS before letting polling take over. */
 const ACCESS_CHECK_WAIT_MS = 90_000;
 
@@ -133,6 +137,8 @@ export class JobService {
 	private scripts: ScriptInfo[] = [];
 	private statuses = new Map<string, JobStatus>();
 	private running = new Set<string>();
+	/** Jobs whose run the user has asked to stop, so Run now reports it as stopped rather than failed. */
+	private stopping = new Set<string>();
 	private setupError: string | null = null;
 	private scanError: string | null = null;
 	private pathError: string | null = null;
@@ -892,7 +898,9 @@ export class JobService {
 				[job.id, getScriptPath(this.paths, job.fileName)],
 				{ timeoutMs: 10 * 60_000, ownProcessGroup: true, env: this.scheduledEnvironment() }
 			);
-			if (result.code === 75) {
+			if (this.stopping.has(id)) {
+				new Notice(`${job.name} was stopped.`);
+			} else if (result.code === 75) {
 				new Notice(`${job.name} is already running.`);
 			} else if (result.code === 0) {
 				new Notice(`${job.name} finished.`);
@@ -903,8 +911,117 @@ export class JobService {
 			new Notice(`${job.name} could not be started: ${message(error)}`);
 		} finally {
 			this.running.delete(id);
+			this.stopping.delete(id);
 			await this.readStatuses();
 			this.notify();
+		}
+	}
+
+	/**
+	 * The pid of the runner in the middle of a run of this job, or null when
+	 * none is under way. Found through the job's lock, so it sees a scheduled
+	 * run as well as one started with Run now.
+	 */
+	async findRunningPid(id: string): Promise<number | null> {
+		if (this.paths === null) return null;
+		const runner = this.paths.runner;
+		let raw: string;
+		try {
+			raw = await fs.readFile(getLockPath(this.paths, id), "utf8");
+		} catch {
+			// No lock, or the directory a filesystem without hard links takes
+			// instead, which carries no pid to act on.
+			return null;
+		}
+		const pid = parseLockPid(raw);
+		if (pid === null || !isAlive(pid)) return null;
+		// A lock left by a run that died can name a pid that has since been
+		// given to something else entirely. Only a process running this
+		// vault's runner is a run of the job.
+		try {
+			const result = await run("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], {
+				timeoutMs: 5_000,
+			});
+			return result.code === 0 && result.stdout.includes(runner) ? pid : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Stops the run of a job that is under way, whether launchd or Run now
+	 * started it.
+	 *
+	 * The script and everything it started are sent SIGTERM, then SIGKILL if
+	 * they are still there after a grace period. The runner above them is left
+	 * alone: it notices its script has gone, records the run as failed in the
+	 * log and the status file, and releases the lock, as it would after any
+	 * other failure.
+	 */
+	async killJob(id: string): Promise<void> {
+		const job = this.findJob(id);
+		if (job === undefined || this.paths === null) return;
+
+		const pid = await this.findRunningPid(id);
+		if (pid === null) {
+			new Notice(`${job.name} is not running.`);
+			return;
+		}
+
+		let targets: number[];
+		try {
+			const table = await run("/bin/ps", ["-A", "-o", "pid=,ppid="], { timeoutMs: 5_000 });
+			targets = descendants(parseProcessTable(table.stdout), pid);
+		} catch (error) {
+			new Notice(`${job.name} could not be stopped: ${message(error)}`);
+			return;
+		}
+
+		this.stopping.add(id);
+		if (targets.length === 0) {
+			// Caught between taking the lock and starting the script. The runner
+			// traps SIGTERM and would carry on into the script after it, so it
+			// is killed outright. The lock it leaves names a dead process, which
+			// the next run clears as stale.
+			signalAll([pid], "SIGKILL");
+		} else {
+			signalAll(targets, "SIGTERM");
+			window.setTimeout(() => signalAll(targets.filter(isAlive), "SIGKILL"), STOP_GRACE_MS);
+		}
+		new Notice(`Stopping ${job.name}...`);
+
+		// A run Run now started reports and refreshes itself when it returns.
+		// A scheduled one is caught up with here, once it has had time to go.
+		if (!this.running.has(id)) {
+			window.setTimeout(() => {
+				this.stopping.delete(id);
+				void this.readStatuses().then(() => this.notify());
+			}, STOP_GRACE_MS + 1_000);
+		}
+	}
+
+	/** Shows a job's script in Finder. */
+	async revealScript(id: string): Promise<void> {
+		const job = this.findJob(id);
+		if (job === undefined || this.paths === null) return;
+		if (!isSafeScriptPath(job.fileName)) {
+			new Notice(`${job.name}: its script path is not inside the jobs folder.`);
+			return;
+		}
+		const scriptPath = getScriptPath(this.paths, job.fileName);
+		try {
+			await fs.access(scriptPath);
+		} catch {
+			new Notice(`${job.name}: script not found in the jobs folder.`);
+			return;
+		}
+		try {
+			// -R reveals the file in its folder rather than opening it, which for
+			// a script could mean running it.
+			const result = await run("/usr/bin/open", ["-R", scriptPath], { timeoutMs: 10_000 });
+			if (result.code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.code}`);
+		} catch (error) {
+			new Notice(`Could not show ${job.fileName} in Finder: ${message(error)}`);
 		}
 	}
 
@@ -1429,6 +1546,26 @@ function randomSuffix(): string {
 
 function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether a process exists. One owned by another user still counts. */
+function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+function signalAll(pids: readonly number[], signal: NodeJS.Signals): void {
+	for (const pid of pids) {
+		try {
+			process.kill(pid, signal);
+		} catch {
+			// Already gone.
+		}
+	}
 }
 
 function pause(ms: number): Promise<void> {

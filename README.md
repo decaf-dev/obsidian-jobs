@@ -32,6 +32,9 @@ Each job has:
 -   a **name**, which is yours to change and is only used for display and for the command palette
 -   a **schedule**, chosen from a picker
 -   an **enable toggle**, which a **Manual** job does not have
+-   a **⋮ menu** with **Run now**, **Kill process** while a run is under way, **View logs**, and **View script**, which shows the script in Finder
+
+**Kill process** stops a run whether **Run now** or its schedule started it. The script and everything it started are sent `SIGTERM`, then `SIGKILL` five seconds later if they are still running, and the run is recorded in the log as failed.
 
 Every job also gets a **Run script: \<name\>** command in the command palette, so you can run it immediately instead of waiting for its schedule.
 
@@ -45,7 +48,7 @@ Every job also gets a **Run script: \<name\>** command in the command palette, s
 | Every week | on the days you pick, at a time you pick |
 | Every month | on a day of the month, at a time you pick. A month that does not have that day is skipped |
 | Only at login | once each time you log in to your Mac, and at no other time |
-| Manual | only when you run it, with **Run now** or the command palette. Nothing is registered with launchd |
+| Manual | only when you run it, from its menu or the command palette. Nothing is registered with launchd |
 
 Any timed schedule can **also run at login**.
 

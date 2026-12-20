@@ -10,6 +10,7 @@ Entries are grouped by date rather than by version.
 ### Added
 
 -   **A Manual schedule**, for a job that only runs when you run it. Nothing is registered with launchd for it, so it has no enable toggle and no **Also run at login**
+-   **A ⋮ menu on each job** holding **Run now**, **View logs**, **View script**, which shows the script in Finder, and, while a run is under way, **Kill process**. Kill process stops a run whether **Run now** or its schedule started it. The **Run now** and **Log** buttons are gone from the row
 
 ### Changed
 

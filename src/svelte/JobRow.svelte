@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Menu } from "obsidian";
 	import type { JobService, JobView } from "../obsidian/job-service";
 	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
@@ -28,6 +29,9 @@
 	}: Props = $props();
 
 	let card: HTMLDivElement;
+	let menuButton: HTMLButtonElement;
+	/** Set while the menu is being put together, so a double click opens one. */
+	let openingMenu = false;
 
 	const job = $derived(view.job);
 	// Job ids are slug-safe, so they make usable element ids.
@@ -49,6 +53,60 @@
 				? "Stop scheduling this job"
 				: "Schedule this job"
 	);
+
+	/**
+	 * Built on each open rather than kept, because whether Kill process is
+	 * offered depends on a run launchd may have started since the row was
+	 * last drawn, which only the job's lock can say.
+	 */
+	async function openMenu() {
+		if (openingMenu) return;
+		openingMenu = true;
+		let pid: number | null = null;
+		try {
+			pid = await service.findRunningPid(job.id);
+		} finally {
+			openingMenu = false;
+		}
+		const running = view.running || pid !== null;
+
+		const menu = new Menu();
+		menu.addItem((item) =>
+			item
+				.setTitle(running ? "Running..." : "Run now")
+				.setIcon("play")
+				.setDisabled(running || job.missing)
+				.onClick(() => void service.runNow(job.id))
+		);
+		if (running) {
+			menu.addItem((item) =>
+				item
+					.setTitle("Kill process")
+					.setIcon("square")
+					.setWarning(true)
+					.onClick(() => void service.killJob(job.id))
+			);
+		}
+		menu.addSeparator();
+		menu.addItem((item) =>
+			item
+				.setTitle("View logs")
+				.setIcon("file-text")
+				.onClick(() => void service.openLog(job.id))
+		);
+		menu.addItem((item) =>
+			item
+				.setTitle("View script")
+				.setIcon("folder-open")
+				.setDisabled(job.missing)
+				.onClick(() => void service.revealScript(job.id))
+		);
+
+		// Placed under the button rather than at the pointer, so it opens in
+		// the same place from the keyboard as from a click.
+		const rect = menuButton.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, menuButton.ownerDocument);
+	}
 
 	function onRename(event: Event) {
 		const name = (event.currentTarget as HTMLInputElement).value.trim();
@@ -135,7 +193,9 @@
 
 		<div class="jobs-job-footer">
 			<div class="jobs-job-status">
-				{#if view.status}
+				{#if view.running}
+					<span>Running...</span>
+				{:else if view.status}
 					<span class:jobs-error={view.status.exitCode !== 0}>
 						Last run {formatLastRun(view.status.ranAt)}
 						{view.status.exitCode === 0
@@ -179,16 +239,6 @@
 				{/if}
 
 				<div class="jobs-job-buttons">
-					<button
-						type="button"
-						disabled={view.running || job.missing}
-						onclick={() => void service.runNow(job.id)}
-					>
-						{view.running ? "Running..." : "Run now"}
-					</button>
-
-					<button type="button" onclick={() => void service.openLog(job.id)}>Log</button>
-
 					{#if job.missing}
 						<!-- Only offered for a script the scan cannot see. A script that
 						     is gone is removed by the next scan on its own, so this is
@@ -201,6 +251,30 @@
 							onclick={() => void service.removeJob(job.id)}>Remove</button
 						>
 					{/if}
+
+					<button
+						bind:this={menuButton}
+						type="button"
+						class="clickable-icon jobs-menu"
+						aria-label="Actions for {job.name}"
+						aria-haspopup="menu"
+						title="Run, stop, logs and more"
+						onclick={() => void openMenu()}
+					>
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							width="16"
+							height="16"
+							viewBox="0 0 24 24"
+							fill="currentColor"
+							stroke="none"
+							aria-hidden="true"
+						>
+							<circle cx="12" cy="5" r="1.8" />
+							<circle cx="12" cy="12" r="1.8" />
+							<circle cx="12" cy="19" r="1.8" />
+						</svg>
+					</button>
 				</div>
 			</div>
 		</div>
@@ -358,6 +432,13 @@
 	   the part that can actually be seen. */
 	.jobs-toggle .checkbox-container:has(input:focus-visible) {
 		outline: var(--toggle-s-border-width) solid var(--background-modifier-border-focus);
+	}
+
+	/* clickable-icon supplies the hover and focus styling; Obsidian's bare
+	   button chrome has to come back off. */
+	.jobs-menu {
+		box-shadow: none;
+		background: transparent;
 	}
 
 	.jobs-remove {

@@ -54,6 +54,11 @@ export function getStatusPath(paths: JobPaths, jobId: string): string {
 	return path.join(paths.logs, `${jobId}.status`);
 }
 
+/** Held by the runner for as long as a run of this job is under way, with the runner's pid in it. */
+export function getLockPath(paths: JobPaths, jobId: string): string {
+	return path.join(paths.locks, `${jobId}.lock`);
+}
+
 /**
  * The marker that tells the runner to skip the start launchd makes when the
  * plugin loads a job that runs at login. See the runner script.

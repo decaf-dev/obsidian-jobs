@@ -261,7 +261,7 @@ export function describeSchedule(schedule: Schedule): string {
 		case "login":
 			return "Each time you log in";
 		case "manual":
-			return "Only when you run it, with Run now or the command palette";
+			return "Only when you run it, from its menu or the command palette";
 	}
 }
 
