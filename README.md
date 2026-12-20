@@ -31,7 +31,10 @@ Each job has:
 
 -   a **name**, which is yours to change and is only used for display and for the command palette
 -   a **schedule**, chosen from a picker
--   an **enable toggle**
+-   an **enable toggle**, which a **Manual** job does not have
+-   a **⋮ menu** with **Run now**, **Kill process** while a run is under way, **View logs**, and **View script**, which shows the script in Finder
+
+**Kill process** stops a run whether **Run now** or its schedule started it. The script and everything it started are sent `SIGTERM`, then `SIGKILL` five seconds later if they are still running. That includes anything they start while they are being stopped, and anything left running by a process that has already exited. The one exception is a process that deliberately detaches itself into a new session, as a daemon does. The job's lock is only released once all of it has gone, and the run is recorded as **stopped** in the log and on the job's row, even if the script handled `SIGTERM` and exited cleanly. A run is stopped only when the plugin can confirm that the process holding the job's lock is that job's run, so a lock left behind by a run that died never leads to stopping something else.
 
 Every job also gets a **Run script: \<name\>** command in the command palette, so you can run it immediately instead of waiting for its schedule.
 
@@ -45,6 +48,7 @@ Every job also gets a **Run script: \<name\>** command in the command palette, s
 | Every week | on the days you pick, at a time you pick |
 | Every month | on a day of the month, at a time you pick. A month that does not have that day is skipped |
 | Only at login | once each time you log in to your Mac, and at no other time |
+| Manual | only when you run it, from its menu or the command palette. Nothing is registered with launchd |
 
 Any timed schedule can **also run at login**.
 
@@ -55,7 +59,7 @@ Two things differ from cron, both for the better:
 -   **A run missed while the Mac was asleep happens when it wakes.** Several missed runs of the same job are folded into one. A run missed while the Mac was switched off is not made up.
 -   **A job never overlaps itself.** If a run comes due while the previous one is still going, it is skipped.
 
-Changing a job's schedule reloads it in launchd. So does renaming a job, because the name is part of how macOS lists it, and switching **Run at background priority** reloads every enabled job. Reloading would stop a run in progress, so a job that is running at the time is left alone until it finishes and reloaded within a minute after. Turning a job off, or removing it, does stop a run in progress.
+Changing a job's schedule reloads it in launchd. So does renaming a job, because the name is part of how macOS lists it, and switching **Run at background priority** reloads every enabled job. Reloading would stop a run in progress, so a job that is running at the time is left alone until it finishes and reloaded within a minute after. Switching a job to **Manual** works the same way: it is taken off launchd once its run has finished. Turning a job off, or removing it, does stop a run in progress, and the run is recorded as stopped.
 
 ### Ordering the list
 
@@ -125,7 +129,7 @@ The settings tab shows the exact `PATH` your jobs will see under **Effective PAT
 
 Four things, all outside your vault and all removable.
 
-**One file per enabled job in `~/Library/LaunchAgents`.** This is the folder launchd reads at login, which is what brings your jobs back after a restart. Each file is named after the job:
+**One file per enabled job with a schedule in `~/Library/LaunchAgents`.** A **Manual** job has none. This is the folder launchd reads at login, which is what brings your jobs back after a restart. Each file is named after the job:
 
 ```
 com.github.decaf-dev.obsidian-jobs.<vault>.<job id>.plist
@@ -135,7 +139,7 @@ com.github.decaf-dev.obsidian-jobs.<vault>.<job id>.plist
 
 **A small helper app**, at `~/Library/Application Support/Obsidian Jobs/Obsidian Jobs.app`. Every scheduled run starts through it; the next section explains why. It is built on your own Mac the first time the plugin loads, with tools that ship with macOS, and is shared by all your vaults. It has no window and does nothing when opened by hand.
 
-**A named launcher for each enabled job**, in `~/Library/Application Support/Obsidian Jobs/launchers/`. It is a folder called `Obsidian Job (<job name>).app` holding nothing but links to the helper app, one of them to the helper's program under the job's name. It exists so macOS lists each job by name rather than listing them all as "applet", which is what the helper's program is called. It is the helper's own code, so the folder access you give the helper covers every job. Renaming a job renames its launcher, and turning a job off removes it.
+**A named launcher for each enabled job with a schedule**, in `~/Library/Application Support/Obsidian Jobs/launchers/`. It is a folder called `Obsidian Job (<job name>).app` holding nothing but links to the helper app, one of them to the helper's program under the job's name. It exists so macOS lists each job by name rather than listing them all as "applet", which is what the helper's program is called. It is the helper's own code, so the folder access you give the helper covers every job. Renaming a job renames its launcher, and turning a job off removes it.
 
 **A record of whether scheduled jobs can reach each vault**, in `~/Library/Application Support/Obsidian Jobs/access/`.
 

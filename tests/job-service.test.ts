@@ -7,7 +7,8 @@
  * `bootstrap`, `bootout` and `list` the way the real one does, so the real
  * `installAgent`, `removeAgent` and `listOwnedLabels` run unchanged on top.
  */
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import type { Mock } from "bun:test";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -26,7 +27,14 @@ interface LoadedJob {
 const launchd = new Map<string, LoadedJob>();
 const notices: string[] = [];
 let failBootstrap = false;
+let failBootout = false;
 let duringBootstrap: (() => void) | null = null;
+/** What `ps` prints, or null for a `ps` that fails. */
+let psOutput: string | null = null;
+/** Every time the runner was started, by Run now. */
+let runnerCalls = 0;
+let runnerCode = 0;
+let runnerPath = "";
 let scanFails = false;
 let helperFails = false;
 
@@ -36,6 +44,13 @@ function labelOf(target: string): string {
 
 async function fakeRun(bin: string, args: readonly string[]) {
 	const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+	if (bin === "/bin/ps") return psOutput === null ? { code: 1, stdout: "", stderr: "ps failed" } : ok(psOutput);
+	if (bin === runnerPath) {
+		runnerCalls++;
+		// Long enough for a second start to arrive while this one is going.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		return { code: runnerCode, stdout: "", stderr: "" };
+	}
 	if (bin !== "/bin/launchctl") return { code: 1, stdout: "", stderr: "not available in tests" };
 	const [command, ...rest] = args;
 	switch (command) {
@@ -51,6 +66,7 @@ async function fakeRun(bin: string, args: readonly string[]) {
 			return ok();
 		}
 		case "bootout": {
+			if (failBootout) return { code: 5, stdout: "", stderr: "Boot-out failed: 5: Input/output error" };
 			const existed = launchd.delete(labelOf(rest[0]));
 			return existed ? ok() : { code: 3, stdout: "", stderr: "No such process" };
 		}
@@ -129,7 +145,9 @@ const { JobService } = await import("../src/obsidian/job-service");
 const { enqueueAgentWork } = await import("../src/obsidian/agent-queue");
 const { accessFilePath, getHelperPaths } = realHelper;
 const { agentLabel, vaultKey } = await import("../src/obsidian/launch-agent");
-const { sanitizeSettings } = await import("../src/obsidian/settings");
+const { RUNNER_FILE_NAME, sanitizeSettings } = await import("../src/obsidian/settings");
+const { getLockPath, getStatusPath } = await import("../src/obsidian/vault-paths");
+const { STOPPED_EXIT_CODE } = await import("../src/obsidian/runner-script");
 type Job = import("../src/obsidian/settings").Job;
 type Service = InstanceType<typeof JobService>;
 
@@ -215,7 +233,12 @@ beforeEach(async () => {
 	launchd.clear();
 	notices.length = 0;
 	failBootstrap = false;
+	failBootout = false;
 	duringBootstrap = null;
+	psOutput = null;
+	runnerCalls = 0;
+	runnerCode = 0;
+	runnerPath = path.join(vault, ".obsidian", "jobs", RUNNER_FILE_NAME);
 	scanFails = false;
 	helperFails = false;
 });
@@ -646,4 +669,186 @@ describe("JobService against launchd", () => {
 		const marker = path.join(vault, ".obsidian", "jobs", "locks", `${JOB_ID}.skip-load`);
 		expect(Number((await fs.readFile(marker, "utf8")).trim())).toBeGreaterThan(0);
 	});
+});
+
+// --- a run under way -----------------------------------------------------------
+
+const STARTED = "Sun Dec 20 13:58:58 2026";
+
+/** A run of `jobId` held by `pid`, which `ps` reports as `command` started at `startedAt`. */
+async function holdLock(jobId: string, pid: number, command: string, startedAt = STARTED): Promise<void> {
+	const lock = getLockPath(service.getPaths()!, jobId);
+	await fs.mkdir(path.dirname(lock), { recursive: true });
+	await fs.writeFile(lock, `${pid}\n`);
+	psOutput = `${String(pid).padStart(5)} ${startedAt}     ${command}`;
+}
+
+function runnerCommand(jobId: string): string {
+	return `/bin/sh ${runnerPath} ${jobId} ${path.join(vault, ".obsidian", "jobs", "hello.sh")}`;
+}
+
+async function until(check: () => boolean, timeoutMs = 3_000): Promise<void> {
+	const end = Date.now() + timeoutMs;
+	while (!check()) {
+		if (Date.now() > end) throw new Error("timed out waiting");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
+
+describe("Kill process", () => {
+	let kill: Mock<typeof process.kill>;
+	beforeEach(() => {
+		// Nothing in these tests is a real process to signal.
+		kill = spyOn(process, "kill").mockImplementation(() => true);
+	});
+	afterEach(() => {
+		kill.mockRestore();
+	});
+
+	it("shows a scheduled run as running, stops it through its runner alone, and reports it once the runner lets go", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		await holdLock(JOB_ID, 4242, runnerCommand(JOB_ID));
+		await service.rescan();
+		expect(service.getViews()[0].running).toBe(true);
+
+		await service.killJob(JOB_ID);
+		expect(kill.mock.calls).toEqual([[4242, "SIGTERM"]]);
+		expect(notices).toContain("Stopping Hello...");
+
+		// What the runner does once it has seen the stop through.
+		await fs.writeFile(getStatusPath(service.getPaths()!, JOB_ID), "1766239138 0 stopped\n");
+		await fs.rm(getLockPath(service.getPaths()!, JOB_ID));
+		await until(() => notices.includes("Hello was stopped."));
+		expect(service.getViews()[0].running).toBe(false);
+		expect(service.getViews()[0].status).toMatchObject({ exitCode: 0, stopped: true });
+	});
+
+	it("finds the run through a lock directory, the form a filesystem without hard links gets", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		const lock = getLockPath(service.getPaths()!, JOB_ID);
+		await fs.mkdir(lock, { recursive: true });
+		await fs.writeFile(path.join(lock, "pid"), "4242\n");
+		psOutput = ` 4242 ${STARTED}     ${runnerCommand(JOB_ID)}`;
+
+		expect(await service.findRun(JOB_ID)).toEqual({ pid: 4242, startedAt: STARTED });
+	});
+
+	it("signals nothing when the pid in the lock is another job's run", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		// A stale lock whose pid has since gone to a run of another job.
+		await holdLock(JOB_ID, 4242, runnerCommand(OTHER_ID));
+
+		expect(await service.findRun(JOB_ID)).toBeNull();
+		await service.killJob(JOB_ID);
+		expect(kill).not.toHaveBeenCalled();
+		expect(notices).toContain("Hello is not running.");
+	});
+
+	it("signals nothing when the process cannot be looked up", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		await holdLock(JOB_ID, 4242, runnerCommand(JOB_ID));
+		psOutput = null;
+
+		await service.killJob(JOB_ID);
+		expect(kill).not.toHaveBeenCalled();
+	});
+
+	it("does not stop a run that started after the one the menu showed", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		const shown = { pid: 4242, startedAt: "Sun Dec 20 13:00:00 2026" };
+		// The pid came round again, for a later run.
+		await holdLock(JOB_ID, 4242, runnerCommand(JOB_ID));
+
+		await service.killJob(JOB_ID, shown);
+		expect(kill).not.toHaveBeenCalled();
+		expect(notices.at(-1)).toContain("started another run since");
+	});
+});
+
+describe("Run now", () => {
+	it("reports a run that was stopped from its own exit code", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+		runnerCode = STOPPED_EXIT_CODE;
+
+		await service.runNow(JOB_ID);
+		expect(notices.at(-1)).toBe("Hello was stopped.");
+
+		// A later run that succeeds is not reported as stopped.
+		runnerCode = 0;
+		await service.runNow(JOB_ID);
+		expect(notices.at(-1)).toBe("Hello finished.");
+	});
+
+	it("starts one run when asked twice at once", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		await Promise.all([service.runNow(JOB_ID), service.runNow(JOB_ID)]);
+		expect(runnerCalls).toBe(1);
+		expect(notices).toContain("Hello is already running.");
+		expect(service.getViews()[0].running).toBe(false);
+	});
+});
+
+describe("switching a job to Manual", () => {
+	it("leaves a running job loaded until its run has finished, then unloads it", async () => {
+		const label = agentLabel(key, JOB_ID);
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		launchd.set(label, { running: true });
+		await service.updateJob(JOB_ID, { schedule: { kind: "manual" } });
+		await settle();
+		expect(launchd.get(label)).toEqual({ running: true });
+
+		launchd.set(label, { running: false });
+		await (service as unknown as { poll(): Promise<void> }).poll();
+		await settle();
+		expect(launchd.has(label)).toBe(false);
+		expect(await agentFiles()).toEqual([]);
+	});
+
+	it("unloads an idle job at once", async () => {
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		await service.updateJob(JOB_ID, { schedule: { kind: "manual" } });
+		await settle();
+		expect(launchd.size).toBe(0);
+	});
+
+	it("tries again on a later poll when launchd will not unload it", async () => {
+		const label = agentLabel(key, JOB_ID);
+		service = makeService([job()]);
+		await service.initialize();
+		await settle();
+
+		failBootout = true;
+		await service.updateJob(JOB_ID, { schedule: { kind: "manual" } });
+		await settle();
+		expect(launchd.has(label)).toBe(true);
+		expect(notices.filter((text) => text.startsWith("A job could not be unloaded"))).toHaveLength(1);
+
+		failBootout = false;
+		// The wait before a retry has passed.
+		(service as unknown as { retryAt: number }).retryAt = 0;
+		await (service as unknown as { poll(): Promise<void> }).poll();
+		await settle();
+		expect(launchd.has(label)).toBe(false);
+	}, 15_000);
 });

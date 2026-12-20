@@ -33,6 +33,12 @@ describe("getJobDiagnostics", () => {
 		expect(isSchedulable(job(), script())).toBe(true);
 	});
 
+	it("never schedules a manual job, even an enabled and healthy one", () => {
+		const manual = job({ schedule: { kind: "manual" } });
+		expect(getJobDiagnostics(manual, script())).toEqual([]);
+		expect(isSchedulable(manual, script())).toBe(false);
+	});
+
 	it("says a script is missing when the scan did not find it", () => {
 		const diagnostics = getJobDiagnostics(job({ missing: true }), undefined);
 		expect(diagnostics[0].message).toMatch(/not found/);
@@ -73,6 +79,12 @@ describe("getJobDiagnostics", () => {
 		const diagnostics = getJobDiagnostics(job({ fileName }), script({ fileName }));
 		expect(diagnostics[0]?.message).toMatch(/control character/);
 		expect(isSchedulable(job({ fileName }), script({ fileName }))).toBe(false);
+	});
+
+	it("does not hold such a filename against a manual job, which never needs a property list", () => {
+		const fileName = "bad\u0001name.sh";
+		const manual = job({ fileName, schedule: { kind: "manual" } });
+		expect(getJobDiagnostics(manual, script({ fileName }))).toEqual([]);
 	});
 
 	it("warns about a script it could not read, and keeps it schedulable", () => {

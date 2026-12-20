@@ -27,6 +27,7 @@ describe("validateSchedule", () => {
 			{ kind: "weekly", weekdays: [1, 3, 5], hour: 9, minute: 30 },
 			{ kind: "monthly", day: 31, hour: 23, minute: 59 },
 			{ kind: "login" },
+			{ kind: "manual" },
 		];
 		for (const schedule of schedules) expect(valid(schedule)).toEqual(schedule);
 		expect(valid(DEFAULT_SCHEDULE)).toEqual(DEFAULT_SCHEDULE);
@@ -108,6 +109,7 @@ describe("toCalendarIntervals", () => {
 			{ Day: 15, Hour: 0, Minute: 0 },
 		]);
 		expect(toCalendarIntervals({ kind: "login" })).toEqual([]);
+		expect(toCalendarIntervals({ kind: "manual" })).toEqual([]);
 	});
 
 	it("never produces an empty entry, which launchd would read as every minute", () => {
@@ -146,6 +148,7 @@ describe("describeSchedule", () => {
 			"On the 13th of every month at 09:05"
 		);
 		expect(describeSchedule({ kind: "login" })).toBe("Each time you log in");
+		expect(describeSchedule({ kind: "manual" })).toMatch(/^Only when you run it/);
 	});
 
 	it("groups weekdays the way people say them", () => {
@@ -184,7 +187,7 @@ describe("withKind", () => {
 	});
 
 	it("always produces a schedule that validates", () => {
-		const kinds = ["minutes", "hours", "daily", "weekly", "monthly", "login"] as const;
+		const kinds = ["minutes", "hours", "daily", "weekly", "monthly", "login", "manual"] as const;
 		for (const from of kinds) {
 			for (const to of kinds) {
 				expect(validateSchedule(withKind(withKind(DEFAULT_SCHEDULE, from), to)).ok).toBe(true);

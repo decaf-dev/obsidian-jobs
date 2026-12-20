@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { JobService, JobView } from "../obsidian/job-service";
+	import { Menu } from "obsidian";
+	import type { JobService, JobView, RunHandle } from "../obsidian/job-service";
 	import SchedulePicker from "./SchedulePicker.svelte";
 	import { formatLastRun } from "./store.svelte";
 
@@ -28,6 +29,10 @@
 	}: Props = $props();
 
 	let card: HTMLDivElement;
+	// Cleared by Svelte when the row goes away.
+	let menuButton: HTMLButtonElement | undefined;
+	/** Set while the menu is being put together, so a double click opens one. */
+	let openingMenu = false;
 
 	const job = $derived(view.job);
 	// Job ids are slug-safe, so they make usable element ids.
@@ -35,6 +40,9 @@
 	const scheduleId = $derived(`jobs-schedule-${job.id}`);
 	const errors = $derived(view.diagnostics.filter((d) => d.level === "error"));
 	const warnings = $derived(view.diagnostics.filter((d) => d.level === "warning"));
+	// A manual job is never handed to launchd, so there is nothing to switch
+	// on or off, and nothing that can fail to be scheduled.
+	const manual = $derived(job.schedule.kind === "manual");
 	const canEnable = $derived(!blocked && errors.length === 0);
 	// A job that develops a problem after it was turned on must still be
 	// switchable off, so the guard covers turning one on and nothing else.
@@ -46,6 +54,73 @@
 				? "Stop scheduling this job"
 				: "Schedule this job"
 	);
+
+	/**
+	 * Built on each open rather than kept, because whether Kill process is
+	 * offered depends on a run launchd may have started since the row was
+	 * last drawn, which only the job's lock can say.
+	 */
+	async function openMenu() {
+		if (openingMenu || menuButton === undefined) return;
+		const opener = menuButton;
+		openingMenu = true;
+		let run: RunHandle | null = null;
+		try {
+			run = await service.findRun(job.id);
+		} finally {
+			openingMenu = false;
+		}
+		// The lookup can take a moment. The settings may have closed, or the
+		// job gone from the list, in the meantime.
+		if (!opener.isConnected) return;
+		const running = view.running || run !== null;
+		// The run shown is the run stopped: a menu left open while it finishes
+		// and another starts must not stop the newer one.
+		const shown = run;
+
+		const menu = new Menu();
+		menu.addItem((item) =>
+			item
+				.setTitle(running ? "Running..." : "Run now")
+				.setIcon("play")
+				.setDisabled(running || job.missing)
+				.onClick(() => void service.runNow(job.id))
+		);
+		if (running) {
+			// Offered disabled for a run that cannot be confirmed yet, such as
+			// one Run now has only just started, rather than offered and then
+			// refused.
+			menu.addItem((item) =>
+				item
+					.setTitle("Kill process")
+					.setIcon("square")
+					.setWarning(true)
+					.setDisabled(shown === null)
+					.onClick(() => {
+						if (shown !== null) void service.killJob(job.id, shown);
+					})
+			);
+		}
+		menu.addSeparator();
+		menu.addItem((item) =>
+			item
+				.setTitle("View logs")
+				.setIcon("file-text")
+				.onClick(() => void service.openLog(job.id))
+		);
+		menu.addItem((item) =>
+			item
+				.setTitle("View script")
+				.setIcon("folder-open")
+				.setDisabled(job.missing)
+				.onClick(() => void service.revealScript(job.id))
+		);
+
+		// Placed under the button rather than at the pointer, so it opens in
+		// the same place from the keyboard as from a click.
+		const rect = opener.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, opener.ownerDocument);
+	}
 
 	function onRename(event: Event) {
 		const name = (event.currentTarget as HTMLInputElement).value.trim();
@@ -132,58 +207,54 @@
 
 		<div class="jobs-job-footer">
 			<div class="jobs-job-status">
-				{#if view.status}
-					<span class:jobs-error={view.status.exitCode !== 0}>
+				{#if view.running}
+					<span>Running...</span>
+				{:else if view.status}
+					<span class:jobs-error={view.status.stopped || view.status.exitCode !== 0}>
 						Last run {formatLastRun(view.status.ranAt)}
-						{view.status.exitCode === 0
-							? "succeeded"
-							: `failed with exit code ${view.status.exitCode}`}
+						{view.status.stopped
+							? "was stopped"
+							: view.status.exitCode === 0
+								? "succeeded"
+								: `failed with exit code ${view.status.exitCode}`}
 					</span>
 				{:else}
 					<span>Has not run yet.</span>
 				{/if}
-				{#if job.enabled && !view.scheduled}
+				{#if job.enabled && !manual && !view.scheduled}
 					<span class="jobs-error">Not scheduled.</span>
 				{/if}
 			</div>
 
 			<div class="jobs-job-controls">
-				<!-- Obsidian's own toggle, hand-rolled rather than mounted through
-				     ToggleComponent: the classes are all its stylesheet needs, and
-				     a real checkbox keeps the keyboard and label behaviour the API
-				     would otherwise have to re-implement. The label has to wrap the
-				     switch, because the input inside it is transparent and covers
-				     only the left edge. -->
-				<label class="jobs-toggle" title={toggleTitle}>
-					<span
-						class="checkbox-container"
-						class:is-enabled={job.enabled}
-						class:is-disabled={toggleDisabled}
-					>
-						<input
-							type="checkbox"
-							aria-label="Enabled"
-							checked={job.enabled}
-							disabled={toggleDisabled}
-							onchange={(e) =>
-								void service.updateJob(job.id, {
-									enabled: (e.currentTarget as HTMLInputElement).checked,
-								})}
-						/>
-					</span>
-				</label>
+				{#if !manual}
+					<!-- Obsidian's own toggle, hand-rolled rather than mounted through
+					     ToggleComponent: the classes are all its stylesheet needs, and
+					     a real checkbox keeps the keyboard and label behaviour the API
+					     would otherwise have to re-implement. The label has to wrap the
+					     switch, because the input inside it is transparent and covers
+					     only the left edge. -->
+					<label class="jobs-toggle" title={toggleTitle}>
+						<span
+							class="checkbox-container"
+							class:is-enabled={job.enabled}
+							class:is-disabled={toggleDisabled}
+						>
+							<input
+								type="checkbox"
+								aria-label="Enabled"
+								checked={job.enabled}
+								disabled={toggleDisabled}
+								onchange={(e) =>
+									void service.updateJob(job.id, {
+										enabled: (e.currentTarget as HTMLInputElement).checked,
+									})}
+							/>
+						</span>
+					</label>
+				{/if}
 
 				<div class="jobs-job-buttons">
-					<button
-						type="button"
-						disabled={view.running || job.missing}
-						onclick={() => void service.runNow(job.id)}
-					>
-						{view.running ? "Running..." : "Run now"}
-					</button>
-
-					<button type="button" onclick={() => void service.openLog(job.id)}>Log</button>
-
 					{#if job.missing}
 						<!-- Only offered for a script the scan cannot see. A script that
 						     is gone is removed by the next scan on its own, so this is
@@ -196,6 +267,30 @@
 							onclick={() => void service.removeJob(job.id)}>Remove</button
 						>
 					{/if}
+
+					<button
+						bind:this={menuButton}
+						type="button"
+						class="clickable-icon jobs-menu"
+						aria-label="Actions for {job.name}"
+						aria-haspopup="menu"
+						title="Run, stop, logs and more"
+						onclick={() => void openMenu()}
+					>
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							width="16"
+							height="16"
+							viewBox="0 0 24 24"
+							fill="currentColor"
+							stroke="none"
+							aria-hidden="true"
+						>
+							<circle cx="12" cy="5" r="1.8" />
+							<circle cx="12" cy="12" r="1.8" />
+							<circle cx="12" cy="19" r="1.8" />
+						</svg>
+					</button>
 				</div>
 			</div>
 		</div>
@@ -353,6 +448,13 @@
 	   the part that can actually be seen. */
 	.jobs-toggle .checkbox-container:has(input:focus-visible) {
 		outline: var(--toggle-s-border-width) solid var(--background-modifier-border-focus);
+	}
+
+	/* clickable-icon supplies the hover and focus styling; Obsidian's bare
+	   button chrome has to come back off. */
+	.jobs-menu {
+		box-shadow: none;
+		background: transparent;
 	}
 
 	.jobs-remove {

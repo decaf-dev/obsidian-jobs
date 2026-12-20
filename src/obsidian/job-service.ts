@@ -43,6 +43,7 @@ import {
 	bootstrap,
 	guiDomain,
 	installAgent,
+	jobState,
 	launchAgentsDir,
 	listAgentLabels,
 	listOwnedLabels,
@@ -51,6 +52,16 @@ import {
 	removeAgentsSync,
 } from "./launchctl";
 import { makeJobId, reconcileJobs } from "./reconcile";
+import {
+	PS_ENV,
+	isRunnerOf,
+	parseProcessList,
+	parseStatus,
+	psArgs,
+	readLockPid,
+	sameRun,
+} from "./run-identity";
+import type { JobStatus, RunHandle } from "./run-identity";
 import { moveShownJob } from "./reorder";
 import {
 	PATH_PROBE_COMMAND,
@@ -61,7 +72,7 @@ import {
 	scheduledEnvironment,
 } from "./job-environment";
 import type { LaunchdValues } from "./job-environment";
-import { detectLoginShell, ensureRunnerScript } from "./runner-script";
+import { STOPPED_EXIT_CODE, detectLoginShell, ensureRunnerScript } from "./runner-script";
 import { toCalendarIntervals } from "./schedule";
 import {
 	ensureJobFolders,
@@ -77,6 +88,7 @@ import { isVaultGone } from "./vault-presence";
 import {
 	fileUrl,
 	getJobPaths,
+	getLockPath,
 	getLogPath,
 	getScriptPath,
 	getSkipLoadPath,
@@ -84,11 +96,7 @@ import {
 } from "./vault-paths";
 import type { JobPaths } from "./vault-paths";
 
-export interface JobStatus {
-	/** Unix seconds of the last completed run, from either launchd or Run now. */
-	ranAt: number;
-	exitCode: number;
-}
+export type { JobStatus, RunHandle } from "./run-identity";
 
 export interface JobView {
 	job: Job;
@@ -96,6 +104,7 @@ export interface JobView {
 	diagnostics: Diagnostic[];
 	scheduled: boolean;
 	status: JobStatus | null;
+	/** A run is under way, whether Run now or launchd started it. */
 	running: boolean;
 }
 
@@ -124,6 +133,14 @@ const RETRY_MAX_MS = 30 * 60_000;
 /** How often polling tries again to build a helper app that failed to build. */
 const HELPER_RETRY_MS = 5 * 60_000;
 const SYNC_DEBOUNCE_MS = 800;
+/**
+ * How long a stopped run is followed before its outcome is reported: the
+ * runner's five seconds of grace after SIGTERM, up to five more after SIGKILL,
+ * and some to spare.
+ */
+const STOP_FOLLOW_MS = 15_000;
+/** How long Run now's runner gets to see a stop through after a timeout, for the same reason. */
+const RUN_NOW_KILL_GRACE_MS = 15_000;
 /** How long an access check waits for the user to answer macOS before letting polling take over. */
 const ACCESS_CHECK_WAIT_MS = 90_000;
 
@@ -132,7 +149,10 @@ export class JobService {
 	/** Every script the scan found, whether or not the include list makes it a job. */
 	private scripts: ScriptInfo[] = [];
 	private statuses = new Map<string, JobStatus>();
+	/** Jobs with a Run now under way from this window. One at a time per job. */
 	private running = new Set<string>();
+	/** Job id -> the run its lock says is under way, however it was started. Refreshed with the statuses. */
+	private runs = new Map<string, RunHandle>();
 	private setupError: string | null = null;
 	private scanError: string | null = null;
 	private pathError: string | null = null;
@@ -145,6 +165,8 @@ export class JobService {
 	private retryDelayMs = RETRY_MIN_MS;
 	/** Set when a job needed reloading but was running, so it was left until it finishes. */
 	private reloadDeferred = false;
+	/** Set when launchd would not unload a job, so later polls try again rather than wait for a change. */
+	private removalPending = false;
 	private access: AccessState | null = null;
 	private accessCheck: AccessCheck | null = null;
 	private checkingAccess = false;
@@ -364,7 +386,9 @@ export class JobService {
 		return this.includedJobs().map((job) => {
 			const script = byName.get(job.fileName);
 			const diagnostics = getJobDiagnostics(job, script);
-			const agentError = this.agentErrors.get(job.id);
+			// A manual job has no agent, so an error from when it had one is
+			// history. The next sync drops it; until then it is not shown.
+			const agentError = job.schedule.kind === "manual" ? undefined : this.agentErrors.get(job.id);
 			if (agentError?.kind === "load") {
 				diagnostics.push({
 					level: "error",
@@ -384,7 +408,7 @@ export class JobService {
 				diagnostics,
 				scheduled: isSchedulable(job, script) && agentError === undefined,
 				status: this.statuses.get(job.id) ?? null,
-				running: this.running.has(job.id),
+				running: this.running.has(job.id) || this.runs.has(job.id),
 			};
 		});
 	}
@@ -537,6 +561,7 @@ export class JobService {
 
 		this.syncCommands();
 		await this.readStatuses();
+		await this.readRuns();
 		await this.readAccess();
 		this.notify();
 
@@ -654,10 +679,8 @@ export class JobService {
 		await Promise.all(
 			this.includedJobs().map(async (job) => {
 				try {
-					const raw = await fs.readFile(getStatusPath(paths, job.id), "utf8");
-					const [ranAt, exitCode] = raw.trim().split(/\s+/);
-					const parsed = { ranAt: Number(ranAt), exitCode: Number(exitCode) };
-					if (Number.isFinite(parsed.ranAt) && Number.isFinite(parsed.exitCode)) {
+					const parsed = parseStatus(await fs.readFile(getStatusPath(paths, job.id), "utf8"));
+					if (parsed !== null) {
 						this.statuses.set(job.id, parsed);
 					} else {
 						// Truncated, or read while the runner was writing it.
@@ -869,16 +892,18 @@ export class JobService {
 			new Notice(`${job.name} is already running.`);
 			return;
 		}
-
-		await this.writeRunner();
-		// A marker left for a load whose start never came would otherwise make
-		// the runner skip this run as that start.
-		await fs.rm(getSkipLoadPath(this.paths, id), { force: true }).catch(() => undefined);
+		// Claimed before anything is awaited, so two quick starts from the
+		// palette cannot both get past the check above.
 		this.running.add(id);
 		this.notify();
-		new Notice(`Running ${job.name}...`);
 
 		try {
+			await this.writeRunner();
+			// A marker left for a load whose start never came would otherwise make
+			// the runner skip this run as that start.
+			await fs.rm(getSkipLoadPath(this.paths, id), { force: true }).catch(() => undefined);
+			new Notice(`Running ${job.name}...`);
+
 			// Identical arguments to a scheduled run, and the same starting
 			// environment, so the two cannot diverge in what they do or in which
 			// commands they find. They do differ in who macOS thinks is asking: this
@@ -886,13 +911,23 @@ export class JobService {
 			// folders, where a scheduled run has the helper app's. Its own
 			// process group, so a run that overruns the timeout is stopped along
 			// with the script it started rather than being left behind holding
-			// the job's lock.
+			// the job's lock. The runner sees such a stop through itself, which
+			// takes longer than the usual grace before SIGKILL.
 			const result = await run(
 				this.paths.runner,
 				[job.id, getScriptPath(this.paths, job.fileName)],
-				{ timeoutMs: 10 * 60_000, ownProcessGroup: true, env: this.scheduledEnvironment() }
+				{
+					timeoutMs: 10 * 60_000,
+					ownProcessGroup: true,
+					killGraceMs: RUN_NOW_KILL_GRACE_MS,
+					env: this.scheduledEnvironment(),
+				}
 			);
-			if (result.code === 75) {
+			// This invocation's own exit code, so a stop of some other run of
+			// the job can never be reported as this one's.
+			if (result.code === STOPPED_EXIT_CODE) {
+				new Notice(`${job.name} was stopped.`);
+			} else if (result.code === 75) {
 				new Notice(`${job.name} is already running.`);
 			} else if (result.code === 0) {
 				new Notice(`${job.name} finished.`);
@@ -904,7 +939,159 @@ export class JobService {
 		} finally {
 			this.running.delete(id);
 			await this.readStatuses();
+			await this.readRuns();
 			this.notify();
+		}
+	}
+
+	/**
+	 * The run of this job under way right now, or null when there is none, or
+	 * none that can be confirmed. Found through the job's lock, so it sees a
+	 * scheduled run as well as one started with Run now. Also brings what the
+	 * job's row shows up to date.
+	 */
+	async findRun(id: string): Promise<RunHandle | null> {
+		const found = (await this.lookUpRuns([id])).get(id) ?? null;
+		const had = this.runs.has(id);
+		if (found === null) this.runs.delete(id);
+		else this.runs.set(id, found);
+		if (had !== (found !== null)) this.notify();
+		return found;
+	}
+
+	/** Refreshes which jobs on screen have a run under way. */
+	private async readRuns(): Promise<void> {
+		this.runs = await this.lookUpRuns(this.includedJobs().map((job) => job.id));
+	}
+
+	/**
+	 * Confirms, with one `ps`, which of these jobs' locks belong to a run under
+	 * way. A pid alone proves nothing: a lock left by a run that died can name
+	 * a pid since given to anything, another job's run included. Only the
+	 * vault's runner, running this very job, counts, and the moment it started
+	 * goes with its pid, so a later process given the same pid never passes for
+	 * it. When that cannot be established, the job is treated as not running:
+	 * nothing is offered that would signal a process nobody can vouch for.
+	 */
+	private async lookUpRuns(ids: readonly string[]): Promise<Map<string, RunHandle>> {
+		const runs = new Map<string, RunHandle>();
+		if (this.paths === null) return runs;
+		const paths = this.paths;
+		const pids = new Map<string, number>();
+		await Promise.all(
+			ids.map(async (id) => {
+				const pid = await readLockPid(getLockPath(paths, id));
+				if (pid !== null) pids.set(id, pid);
+			})
+		);
+		if (pids.size === 0) return runs;
+
+		let processes;
+		try {
+			const result = await run("/bin/ps", psArgs([...new Set(pids.values())]), {
+				timeoutMs: 5_000,
+				env: PS_ENV,
+			});
+			// ps exits 1 when any pid is gone, and still lists the others.
+			processes = parseProcessList(result.stdout);
+		} catch {
+			return runs;
+		}
+		for (const [id, pid] of pids) {
+			const found = processes.get(pid);
+			if (found !== undefined && isRunnerOf(found.command, paths.runner, id)) {
+				runs.set(id, { pid, startedAt: found.startedAt });
+			}
+		}
+		return runs;
+	}
+
+	/**
+	 * Stops the run of a job that is under way, whether launchd or Run now
+	 * started it. `observed` is the run the user was shown: when given, only
+	 * that run is stopped, never one that started after it.
+	 *
+	 * Only the runner is signalled. It stops the script's whole process group,
+	 * SIGTERM and then SIGKILL after a grace period, waits until all of it has
+	 * gone, records the run as stopped in the log and the status file, and
+	 * releases the lock. See the runner script.
+	 */
+	async killJob(id: string, observed?: RunHandle): Promise<void> {
+		const job = this.findJob(id);
+		if (job === undefined || this.paths === null) return;
+
+		const current = await this.findRun(id);
+		if (current === null) {
+			new Notice(
+				observed === undefined ? `${job.name} is not running.` : `${job.name} has already finished.`
+			);
+			return;
+		}
+		if (observed !== undefined && !sameRun(current, observed)) {
+			new Notice(`${job.name} has started another run since. Open its menu again to stop that one.`);
+			return;
+		}
+
+		try {
+			process.kill(current.pid, "SIGTERM");
+		} catch (error) {
+			new Notice(`${job.name} could not be stopped: ${message(error)}`);
+			return;
+		}
+		new Notice(`Stopping ${job.name}...`);
+
+		// Run now reports on its own run when it returns. Any other is
+		// followed here until its runner has let go of the lock.
+		if (!this.running.has(id)) void this.followStop(job, current);
+	}
+
+	private async followStop(job: Job, stopped: RunHandle): Promise<void> {
+		if (this.paths === null) return;
+		const lock = getLockPath(this.paths, job.id);
+		const until = Date.now() + STOP_FOLLOW_MS;
+		let gone = false;
+		while (!this.disposed && Date.now() < until) {
+			await pause(250);
+			if ((await readLockPid(lock)) !== stopped.pid) {
+				gone = true;
+				break;
+			}
+		}
+		if (this.disposed) return;
+		await this.readStatuses();
+		await this.readRuns();
+		this.notify();
+		if (!gone) {
+			new Notice(`${job.name} has not stopped yet. Check its log.`);
+		} else if (this.statuses.get(job.id)?.stopped) {
+			new Notice(`${job.name} was stopped.`);
+		} else {
+			new Notice(`${job.name} finished before it could be stopped.`);
+		}
+	}
+
+	/** Shows a job's script in Finder. */
+	async revealScript(id: string): Promise<void> {
+		const job = this.findJob(id);
+		if (job === undefined || this.paths === null) return;
+		if (!isSafeScriptPath(job.fileName)) {
+			new Notice(`${job.name}: its script path is not inside the jobs folder.`);
+			return;
+		}
+		const scriptPath = getScriptPath(this.paths, job.fileName);
+		try {
+			await fs.access(scriptPath);
+		} catch {
+			new Notice(`${job.name}: script not found in the jobs folder.`);
+			return;
+		}
+		try {
+			// -R reveals the file in its folder rather than opening it, which for
+			// a script could mean running it.
+			const result = await run("/usr/bin/open", ["-R", scriptPath], { timeoutMs: 10_000 });
+			if (result.code !== 0) throw new Error(result.stderr.trim() || `exit code ${result.code}`);
+		} catch (error) {
+			new Notice(`Could not show ${job.fileName} in Finder: ${message(error)}`);
 		}
 	}
 
@@ -938,6 +1125,19 @@ export class JobService {
 			[ENV_ACCESS_FILE]: this.accessFile,
 			[ENV_VAULT_PATH]: paths.vault,
 		};
+	}
+
+	/** Whether an agent no longer wanted belongs to a job just switched to Manual that is running right now. */
+	private async switchedToManualMidRun(label: string): Promise<boolean> {
+		const jobId = parseAgentLabel(label)?.jobId;
+		const job = jobId === undefined ? undefined : this.findJob(jobId);
+		if (job === undefined || job.schedule.kind !== "manual" || !job.enabled) return false;
+		if (!this.includeRules().includes(job.fileName)) return false;
+		try {
+			return (await jobState(this.domain, label)) === "running";
+		} catch {
+			return false;
+		}
 	}
 
 	/**
@@ -1018,10 +1218,12 @@ export class JobService {
 				.map(([label, agent]) => [label, agent.plist])
 		);
 		const changed = signature !== this.lastSignature;
-		// A job launchd refused is tried again on a later poll, with a growing
-		// wait in between, so a passing hiccup does not leave it unscheduled.
+		// A job launchd refused, or would not unload, is tried again on a later
+		// poll, with a growing wait in between, so a passing hiccup does not
+		// leave it unscheduled, or still scheduled after it was switched off.
 		const refused = [...this.agentErrors.values()].some((error) => error.kind === "load");
-		const retrying = !options.force && !changed && refused && Date.now() >= this.retryAt;
+		const retrying =
+			!options.force && !changed && (refused || this.removalPending) && Date.now() >= this.retryAt;
 		if (!options.force && !changed && !retrying && !this.reloadDeferred) return;
 
 		let existing: string[];
@@ -1037,18 +1239,28 @@ export class JobService {
 			return;
 		}
 
+		let deferred = false;
+		let removalFailed = false;
 		for (const label of existing) {
 			if (this.disposed) break;
 			if (desired.has(label)) continue;
+			// Switching a job to Manual is a schedule edit like any other, so it
+			// does not stop a run in progress either: the agent goes once the
+			// run has finished. Turning a job off, or removing it, still does.
+			if (await this.switchedToManualMidRun(label)) {
+				deferred = true;
+				continue;
+			}
 			try {
 				await removeAgent(this.agentsDir, this.domain, label);
 			} catch (error) {
-				new Notice(`A job could not be unloaded: ${message(error)}`);
+				removalFailed = true;
+				// Said once, not on every retry.
+				if (!this.removalPending) new Notice(`A job could not be unloaded: ${message(error)}`);
 			}
 		}
 
 		const errors = new Map<string, AgentError>(buildErrors);
-		let deferred = false;
 		for (const [label, agent] of desired) {
 			if (this.disposed) break;
 			try {
@@ -1094,12 +1306,13 @@ export class JobService {
 
 		const loadFailures = [...errors.values()].filter((error) => error.kind === "load").length;
 		if (!retrying) this.retryDelayMs = RETRY_MIN_MS;
-		if (loadFailures > 0) {
+		if (loadFailures > 0 || removalFailed) {
 			this.retryAt = Date.now() + this.retryDelayMs;
 			this.retryDelayMs = Math.min(this.retryDelayMs * 2, RETRY_MAX_MS);
 		}
 
 		this.agentErrors = errors;
+		this.removalPending = removalFailed;
 		this.lastSignature = signature;
 		// A job left as it was because it was running is not in line yet, so
 		// the next poll syncs again even though nothing new has changed.

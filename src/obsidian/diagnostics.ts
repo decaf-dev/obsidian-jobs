@@ -177,7 +177,9 @@ export function getJobDiagnostics(job: Job, script: ScriptInfo | undefined): Dia
 		diagnostics.push({ level: "error", message: validation.error });
 	}
 
-	if (!isPlistSafe(job.fileName)) {
+	// Only a launchd file cannot hold the name. A manual job never has one,
+	// and Run now passes the name as an argument, which can.
+	if (job.schedule.kind !== "manual" && !isPlistSafe(job.fileName)) {
 		diagnostics.push({
 			level: "error",
 			message: "The filename contains a control character and cannot be scheduled.",
@@ -191,9 +193,12 @@ export function getJobDiagnostics(job: Job, script: ScriptInfo | undefined): Dia
  * Whether a job should actually be handed to launchd.
  *
  * `enabled` is the user's intent; this is the derived answer that accounts for
- * a missing script, a bad schedule or a file that cannot be executed.
+ * a missing script, a bad schedule, a file that cannot be executed, and a
+ * manual schedule, which launchd never runs.
  */
 export function isSchedulable(job: Job, script: ScriptInfo | undefined): boolean {
 	if (!job.enabled) return false;
+	// A manual job is run by hand and never has an agent, enabled or not.
+	if (job.schedule.kind === "manual") return false;
 	return !getJobDiagnostics(job, script).some((d) => d.level === "error");
 }

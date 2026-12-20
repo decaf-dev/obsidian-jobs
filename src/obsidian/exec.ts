@@ -26,6 +26,12 @@ export interface RunOptions {
 	 * running, detached from anything that could clean up after them.
 	 */
 	ownProcessGroup?: boolean;
+	/**
+	 * How long a timed-out child gets to handle SIGTERM before SIGKILL. The
+	 * runner needs longer than the default: on SIGTERM it stops its script,
+	 * waits out the script's own grace period, and records the run.
+	 */
+	killGraceMs?: number;
 }
 
 /** How long a timed-out child gets to handle SIGTERM before SIGKILL. */
@@ -36,7 +42,7 @@ const KILL_GRACE_MS = 5_000;
  * path or filename can be interpreted as a command.
  */
 export function run(bin: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
-	const { input, cwd, env, timeoutMs = 30_000, ownProcessGroup = false } = options;
+	const { input, cwd, env, timeoutMs = 30_000, ownProcessGroup = false, killGraceMs = KILL_GRACE_MS } = options;
 
 	return new Promise((resolve, reject) => {
 		let child;
@@ -76,10 +82,11 @@ export function run(bin: string, args: readonly string[], options: RunOptions = 
 		const timer = setTimeout(() => {
 			if (settled) return;
 			settled = true;
-			// SIGTERM first: the runner traps it to release its lock, which
-			// SIGKILL would leave behind for the next run to trip over.
+			// SIGTERM first: the runner traps it to stop its script and release
+			// its lock, which SIGKILL would leave behind for the next run to
+			// trip over.
 			signal("SIGTERM");
-			killTimer = setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS);
+			killTimer = setTimeout(() => signal("SIGKILL"), killGraceMs);
 			reject(new Error(`"${bin}" did not finish within ${timeoutMs}ms`));
 		}, timeoutMs);
 

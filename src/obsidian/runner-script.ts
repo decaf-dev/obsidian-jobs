@@ -11,7 +11,15 @@ export interface RunnerOptions {
 	locksDir: string;
 	extraPath: readonly string[];
 	logMaxBytes: number;
+	/** How long a run being stopped gets to handle SIGTERM before SIGKILL. Five seconds unless a test needs less. */
+	stopGraceSeconds?: number;
 }
+
+/**
+ * The runner's exit code for a run that was stopped, whatever its script
+ * returned. The status file says the same in words, so the two always agree.
+ */
+export const STOPPED_EXIT_CODE = 143;
 
 const FALLBACK_SHELL = "/bin/zsh";
 
@@ -77,6 +85,7 @@ LOCKS=${q(options.locksDir)}
 LOGIN_SHELL=${q(options.loginShell)}
 EXTRA_PATH=${q(pathPrefix)}
 MAXBYTES=${q(String(options.logMaxBytes))}
+STOP_GRACE=${q(String(options.stopGraceSeconds ?? 5))}
 
 mkdir -p "$LOGS" "$LOCKS" || exit 1
 LOG="$LOGS/$JOB_ID.log"
@@ -108,20 +117,45 @@ fi
 #
 # Exit 75 (EX_TEMPFAIL) means "skipped, already running", not a job failure.
 CLAIM="$LOCKS/$JOB_ID.$$.claim"
-trap 'rm -f "$CLAIM"' EXIT INT TERM HUP
+trap 'rm -f "$CLAIM"' EXIT
+# Stopped before it holds the lock: nothing has run, so there is nothing to
+# record. exit runs the EXIT trap above.
+trap 'exit 143' INT TERM HUP
 printf '%s\\n' "$$" > "$CLAIM" || exit 1
 
 # mkdir is the fallback for filesystems with no hard links (FAT/exFAT), where
-# it is still atomic but cannot publish the lock and the pid in one step.
+# it is still atomic but cannot publish the lock and the pid in one step. The
+# pid goes into the directory straight after, which is what the plugin reads
+# to find the run, and what tells another run the lock is in use.
+#
+# ln into an existing directory links the file inside it and succeeds, so a
+# directory lock is checked for first, and once more after, for one that
+# appeared in between.
 take_lock() {
-	ln "$CLAIM" "$LOCK" 2>/dev/null && return 0
+	[ -d "$LOCK" ] && return 1
+	if ln "$CLAIM" "$LOCK" 2>/dev/null; then
+		[ -d "$LOCK" ] || return 0
+		rm -f "$LOCK/$JOB_ID.$$.claim"
+		return 1
+	fi
 	[ -e "$LOCK" ] && return 1
-	mkdir "$LOCK" 2>/dev/null
+	mkdir "$LOCK" 2>/dev/null || return 1
+	printf '%s\\n' "$$" > "$LOCK/pid"
+}
+
+# The pid in a lock, in either form.
+lock_holder() {
+	if [ -d "$1" ]; then cat "$1/pid" 2>/dev/null; else cat "$1" 2>/dev/null; fi
 }
 
 if ! take_lock; then
-	HOLDER=$(cat "$LOCK" 2>/dev/null)
+	HOLDER=$(lock_holder "$LOCK")
 	if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then
+		exit 75
+	fi
+	# A directory with no pid in it yet is a lock being taken right now, not a
+	# stale one. Only one that has stayed empty for a minute is left over.
+	if [ -z "$HOLDER" ] && [ -d "$LOCK" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
 		exit 75
 	fi
 
@@ -129,17 +163,35 @@ if ! take_lock; then
 	# several runs that all saw it, only one wins the right to clear it.
 	STALE="$LOCK.stale.$$"
 	mv "$LOCK" "$STALE" 2>/dev/null || exit 75
-	if [ "$(cat "$STALE" 2>/dev/null)" != "$HOLDER" ]; then
+	if [ "$(lock_holder "$STALE")" != "$HOLDER" ]; then
 		# A live run replaced the lock between the read and the rename. Put it
 		# back, unless something has taken the lock again in the meantime.
-		ln "$STALE" "$LOCK" 2>/dev/null
+		ln "$STALE" "$LOCK" 2>/dev/null || { [ -d "$STALE" ] && [ ! -e "$LOCK" ] && mv "$STALE" "$LOCK"; }
 		rm -rf "$STALE"
 		exit 75
 	fi
 	rm -rf "$STALE"
 	take_lock || exit 75
 fi
-trap 'rm -rf "$LOCK" "$CLAIM"' EXIT INT TERM HUP
+trap 'rm -rf "$LOCK" "$CLAIM"' EXIT
+
+# Stopping a run. SIGTERM, from Kill process, from launchd unloading the job,
+# or from Run now's timeout, asks for the run to stop rather than ending the
+# runner: the runner stays to stop the script, see that everything it started
+# has gone, and record the run, and only then gives up the lock.
+#
+# The script runs in a process group of its own, GROUP, which everything it
+# starts joins unless it deliberately detaches into a new session. Signalling
+# the group reaches all of it at once, including what was started after the
+# stop began and what has outlived its parent. The runner is outside the group,
+# so it is never caught by its own signals.
+STOP=0
+GROUP=
+request_stop() {
+	STOP=1
+	if [ -n "$GROUP" ]; then kill -TERM -"$GROUP" 2>/dev/null; fi
+}
+trap 'request_stop' INT TERM HUP
 
 # Keep the log from growing without bound inside the vault.
 if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt "$MAXBYTES" ]; then
@@ -160,20 +212,77 @@ printf '\\n===== %s  start %s =====\\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$JOB_
 # read the profile. Added any earlier they do not stay in front: /etc/zprofile
 # rebuilds PATH with the system directories first, and the profile then puts
 # its own ahead of those.
-if [ -n "$EXTRA_PATH" ]; then
-	OBSIDIAN_JOBS_EXTRA_PATH="$EXTRA_PATH" \\
-	OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
-	OBSIDIAN_JOB_ID="$JOB_ID" \\
-	OBSIDIAN_VAULT_PATH="$VAULT" \\
-		"$LOGIN_SHELL" -l -c 'exec /usr/bin/env -u OBSIDIAN_JOBS_EXTRA_PATH PATH="$OBSIDIAN_JOBS_EXTRA_PATH:$PATH" "$OBSIDIAN_JOB_SCRIPT"'
+#
+# Started in the background with job control on, which is what gives it a
+# process group of its own; job control goes off again at once, so the shell
+# does not report on the job in the log.
+STATUS=143
+SCRIPT_DONE=0
+STOPPED=0
+if [ "$STOP" = 1 ]; then
+	# Stopped while the run was being set up: the script never starts.
+	SCRIPT_DONE=1
+	STOPPED=1
 else
-	OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
-	OBSIDIAN_JOB_ID="$JOB_ID" \\
-	OBSIDIAN_VAULT_PATH="$VAULT" \\
-		"$LOGIN_SHELL" -l -c 'exec "$OBSIDIAN_JOB_SCRIPT"'
-fi
-STATUS=$?
+	set -m
+	if [ -n "$EXTRA_PATH" ]; then
+		OBSIDIAN_JOBS_EXTRA_PATH="$EXTRA_PATH" \\
+		OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
+		OBSIDIAN_JOB_ID="$JOB_ID" \\
+		OBSIDIAN_VAULT_PATH="$VAULT" \\
+			"$LOGIN_SHELL" -l -c 'exec /usr/bin/env -u OBSIDIAN_JOBS_EXTRA_PATH PATH="$OBSIDIAN_JOBS_EXTRA_PATH:$PATH" "$OBSIDIAN_JOB_SCRIPT"' &
+	else
+		OBSIDIAN_JOB_SCRIPT="$SCRIPT" \\
+		OBSIDIAN_JOB_ID="$JOB_ID" \\
+		OBSIDIAN_VAULT_PATH="$VAULT" \\
+			"$LOGIN_SHELL" -l -c 'exec "$OBSIDIAN_JOB_SCRIPT"' &
+	fi
+	GROUP=$!
+	set +m
+	# A stop that arrived while the script was being started found no group
+	# to signal yet.
+	if [ "$STOP" = 1 ]; then kill -TERM -"$GROUP" 2>/dev/null; fi
 
+	# A trapped signal ends a wait early, so this waits again for as long as
+	# the script is there, unless the signal was a stop: a script that
+	# ignores SIGTERM would then never end the wait, so the stop is seen
+	# through below instead.
+	while :; do
+		wait "$GROUP"
+		STATUS=$?
+		if ! kill -0 "$GROUP" 2>/dev/null; then
+			SCRIPT_DONE=1
+			break
+		fi
+		[ "$STOP" = 1 ] && break
+	done
+	STOPPED=$STOP
+fi
+
+# Seeing a stop through: the script's group gets STOP_GRACE seconds after
+# SIGTERM to go, then SIGKILL, then a few seconds more to be gone. The group
+# cannot be taken by anything else while any of it is left, so the signals
+# reach only this run. A stop that arrives once the script has exited on its
+# own still clears up what it left running, but the run keeps its own result.
+if [ "$STOP" = 1 ] && [ -n "$GROUP" ]; then
+	TICKS=0
+	KILL_AT=$((STOP_GRACE * 5))
+	while kill -0 -"$GROUP" 2>/dev/null && [ "$TICKS" -lt $((KILL_AT + 25)) ]; do
+		[ "$TICKS" -eq "$KILL_AT" ] && kill -KILL -"$GROUP" 2>/dev/null
+		sleep 0.2
+		TICKS=$((TICKS + 1))
+	done
+	if [ "$SCRIPT_DONE" = 0 ]; then
+		wait "$GROUP"
+		STATUS=$?
+	fi
+fi
+
+if [ "$STOPPED" = 1 ]; then
+	printf '===== %s  stopped (exit %s) =====\\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$STATUS"
+	printf '%s %s stopped\\n' "$(date +%s)" "$STATUS" > "$STATUS_FILE"
+	exit ${STOPPED_EXIT_CODE}
+fi
 printf '===== %s  exit %s =====\\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$STATUS"
 printf '%s %s\\n' "$(date +%s)" "$STATUS" > "$STATUS_FILE"
 exit "$STATUS"
